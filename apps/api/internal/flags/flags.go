@@ -45,8 +45,8 @@ func init() {
 	}
 }
 
-func All() []Feature { return catalog.Features }
-func Plans() []Plan  { return catalog.Plans }
+func All() []Feature      { return catalog.Features }
+func Plans() []Plan       { return catalog.Plans }
 func CatalogJSON() []byte { return catalogJSON }
 
 func Get(key string) (Feature, bool) {

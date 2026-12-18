@@ -108,7 +108,7 @@ func (s *Server) mountPublic(rt *router) {
 		return Industries, nil
 	}, public)
 	rt.handle("GET", "/public/i18n/{lang}", "", "App words in a language (for screens before sign-in)", func(w http.ResponseWriter, r *http.Request) (any, error) {
-		return map[string]any{"lang": chi.URLParam(r, "lang"), "strings": Strings(chi.URLParam(r, "lang")), "languages": Languages}, nil
+		return Strings(chi.URLParam(r, "lang")), nil
 	}, public)
 
 	// 19. Customer portal
@@ -293,7 +293,7 @@ func (s *Server) mountPublic(rt *router) {
 			return nil, NotFound()
 		}
 		c, err := s.systemCtx(r.Context(), str(f["tenant_id"]))
-		if err != nil {
+		if err != nil || c.Tenant.Status == "suspended" {
 			return nil, NotFound()
 		}
 		return map[string]any{"name": f["name"], "fields": f["fields"], "business": publicTenant(c.Tenant)}, nil
@@ -375,7 +375,7 @@ func (s *Server) mountPublic(rt *router) {
 	}, public)
 	rt.handle("POST", "/public/webhooks/whatsapp", "", "Incoming WhatsApp message (signed with X-Signature: hex HMAC-SHA256 of the body)", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		raw, _ := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-		if !verifySig(s.Cfg.JWTSecret, raw, r.Header.Get("X-Signature")) {
+		if !verifySig(s.Cfg.WebhookSecret, raw, r.Header.Get("X-Signature")) {
 			return nil, Err(401, "bad_signature", "Signature doesn't match")
 		}
 		var in struct {
@@ -445,7 +445,7 @@ func (s *Server) mountPublic(rt *router) {
 		}
 		if strings.Contains(r.Header.Get("Accept"), "text/html") || r.Header.Get("Content-Type") == "application/x-www-form-urlencoded" {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			fmt.Fprintf(w, `<!doctype html><meta name="viewport" content="width=device-width"><body style="font-family:Inter,Arial;text-align:center;padding:40px"><h2 style="color:#1a7f4b">Payment done</h2><p>%s paid. You can close this page.</p></body>`, template.HTMLEscapeString(gst.FormatINR(int64(num(p["amount_paise"])))))
+			fmt.Fprintf(w, `<!doctype html><meta name="viewport" content="width=device-width"><body style="font-family:Mukta,Arial;text-align:center;padding:40px"><h2 style="color:#0E7A3F">Payment done</h2><p>%s paid. You can close this page.</p></body>`, template.HTMLEscapeString(gst.FormatINR(int64(num(p["amount_paise"])))))
 			return nil, nil
 		}
 		return withStatus(200, p), nil
@@ -453,9 +453,9 @@ func (s *Server) mountPublic(rt *router) {
 }
 
 var mockCheckoutTpl = template.Must(template.New("co").Parse(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Pay {{.Amount}}</title>
-<style>body{font-family:Inter,Arial,sans-serif;background:#f5f6fb;margin:0;padding:24px;color:#151a2d}.card{max-width:380px;margin:0 auto;background:#fff;border-radius:12px;padding:24px;box-shadow:0 2px 12px #0001}
-h1{font-size:28px;margin:8px 0}.muted{color:#5b6178}button{width:100%;padding:14px;border:0;border-radius:8px;background:#2D4BD1;color:#fff;font-size:16px;font-weight:600;margin-top:16px}
-.tag{display:inline-block;background:#F2A516;border-radius:4px;padding:2px 8px;font-size:12px;font-weight:600}a{color:#2D4BD1;word-break:break-all}</style></head><body><div class="card">
+<style>body{font-family:Mukta,Arial,sans-serif;background:#FFF9EE;margin:0;padding:24px;color:#121C1B}.card{max-width:380px;margin:0 auto;background:#fff;border-radius:12px;padding:24px;box-shadow:0 2px 12px #0001}
+h1{font-size:28px;margin:8px 0}.muted{color:#4D5A59}button{width:100%;padding:14px;border:0;border-radius:8px;background:#0B6E69;color:#fff;font-size:16px;font-weight:600;margin-top:16px}
+.tag{display:inline-block;background:#F5A524;color:#121C1B;border-radius:4px;padding:2px 8px;font-size:12px;font-weight:600}a{color:#0B6E69;word-break:break-all}</style></head><body><div class="card">
 <span class="tag">TEST PAYMENT</span><p class="muted">{{.P.business}}{{if .P.number}} · Invoice {{.P.number}}{{end}}</p><h1>{{.Amount}}</h1>
 {{if eq .P.status "paid"}}<p><b>Already paid.</b></p>{{else}}
 <p class="muted">This is the mock UPI provider. With a real gateway, this page is the gateway's own checkout.</p>

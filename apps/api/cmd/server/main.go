@@ -44,10 +44,17 @@ func main() {
 	apiBase := env("API_BASE_URL", "http://localhost:"+port)
 	secret := env("JWT_SECRET", "dev-only-secret-change-me")
 	if secret == "dev-only-secret-change-me" && cmd == "serve" {
+		if os.Getenv("APP_ENV") == "production" {
+			slog.Error("JWT_SECRET must be set in production")
+			os.Exit(1)
+		}
 		slog.Warn("JWT_SECRET is not set; using the development secret")
 	}
+	whSecret := env("WEBHOOK_SECRET", "dev-only-webhook-secret-change-me")
 	cfg := api.Config{
 		JWTSecret:     []byte(secret),
+		WebhookSecret: []byte(whSecret),
+		APIBaseURL:    apiBase,
 		PublicBaseURL: env("PUBLIC_BASE_URL", "http://localhost:3000"),
 		BackupDir:     env("BACKUP_DIR", "./data/backups"),
 		DataRegion:    os.Getenv("DATA_REGION"),
@@ -55,7 +62,7 @@ func main() {
 	if o := os.Getenv("CORS_ORIGINS"); o != "" {
 		cfg.CORSOrigins = strings.Split(o, ",")
 	}
-	ad := adapters.Mocks(apiBase+"/api", []byte(secret), adapters.LocalStorage{Dir: env("FILES_DIR", "./data/files")})
+	ad := adapters.Mocks(apiBase, []byte(whSecret), adapters.LocalStorage{Dir: env("FILES_DIR", "./data/files")})
 
 	if cmd == "openapi" {
 		s := api.New(nil, cfg, ad)

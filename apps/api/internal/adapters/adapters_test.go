@@ -49,3 +49,23 @@ func TestUPIURI(t *testing.T) {
 		t.Fatal("signature")
 	}
 }
+
+func TestParseVoiceTime(t *testing.T) {
+	loc, _ := time.LoadLocation("Asia/Kolkata")
+	now := time.Date(2026, 12, 19, 9, 0, 0, 0, loc)
+	v := ParseVoice("Remind me tomorrow at 11 to call Rohit about the quote", now, loc)
+	if v.Kind != "task" || v.Due.Hour() != 11 || v.Due.Day() != 20 {
+		t.Fatalf("due %v kind %s", v.Due, v.Kind)
+	}
+	if strings.Contains(strings.ToLower(v.Title), "at 11") {
+		t.Fatalf("title %q", v.Title)
+	}
+	v = ParseVoice("kal 5 baje Amit ko call karna", now, loc)
+	if v.Due.Hour() != 17 {
+		t.Fatalf("5 baje: %v", v.Due)
+	}
+	v = ParseVoice("remind me today at 4:30 pm to send quote", now, loc)
+	if v.Due.Hour() != 16 || v.Due.Minute() != 30 || v.Due.Day() != 19 {
+		t.Fatalf("4:30 pm: %v", v.Due)
+	}
+}

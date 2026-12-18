@@ -303,10 +303,10 @@ func truncate(s string, n int) string {
 // ---- parsing helpers used by the card scanner and voice notes ----
 
 var (
-	phoneRe = regexp.MustCompile(`(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}`)
-	emailRe = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
-	pinRe   = regexp.MustCompile(`\b[1-9]\d{5}\b`)
-	webRe   = regexp.MustCompile(`(?i)\b(?:www\.)[a-z0-9.-]+\.[a-z]{2,}\b`)
+	phoneRe     = regexp.MustCompile(`(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}`)
+	emailRe     = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
+	pinRe       = regexp.MustCompile(`\b[1-9]\d{5}\b`)
+	webRe       = regexp.MustCompile(`(?i)\b(?:www\.)[a-z0-9.-]+\.[a-z]{2,}\b`)
 	companyHint = regexp.MustCompile(`(?i)\b(pvt|private|ltd|limited|llp|traders|enterprises|industries|solutions|agency|associates|& co|company|store|stores|mart)\b`)
 	titleHint   = regexp.MustCompile(`(?i)\b(manager|director|owner|proprietor|ceo|founder|partner|sales|executive|head|engineer|consultant|md)\b`)
 )
@@ -434,12 +434,46 @@ func ParseVoice(text string, now time.Time, loc *time.Location) VoiceIntent {
 				days = d
 			}
 		}
+		hasTime := false
+		if m := regexp.MustCompile(`(?i)\b(?:at|@)\s*(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)?\b|\b(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|baje)\b|(\d{1,2})\s*बजे`).FindStringSubmatch(t); m != nil {
+			hs, ms, ap := m[1], m[2], m[3]
+			if hs == "" {
+				hs, ms, ap = m[4], m[5], m[6]
+			}
+			if hs == "" {
+				hs = m[7]
+			}
+			var h, mi int
+			fmt.Sscan(hs, &h)
+			if ms != "" {
+				fmt.Sscan(ms, &mi)
+			}
+			ap = strings.ToLower(ap)
+			if ap == "pm" && h < 12 {
+				h += 12
+			}
+			if ap == "am" && h == 12 {
+				h = 0
+			}
+			if ap == "" || ap == "baje" {
+				if h >= 1 && h <= 7 {
+					h += 12 // "at 5" in a shop means 5 PM
+				}
+			}
+			if h >= 0 && h < 24 && mi < 60 {
+				base = time.Date(base.Year(), base.Month(), base.Day(), h, mi, 0, 0, loc)
+				hasTime = true
+			}
+		}
 		if days > 0 {
 			v.Due = base.AddDate(0, 0, days)
 		} else {
 			v.Due = base
 		}
 		title := remindRe.ReplaceAllString(t, "")
+		if hasTime {
+			title = regexp.MustCompile(`(?i)\b(at|@)\s*\d{1,2}([:.]\d{2})?\s*(am|pm)?\b|\b\d{1,2}([:.]\d{2})?\s*(am|pm|baje)\b|\d{1,2}\s*बजे`).ReplaceAllString(title, "")
+		}
 		title = regexp.MustCompile(`(?i)^\s*(to|ki|ke)\s+`).ReplaceAllString(strings.TrimSpace(title), "")
 		title = regexp.MustCompile(`(?i)\b(tomorrow|today|day after tomorrow|kal|aaj|parso)\b`).ReplaceAllString(title, "")
 		title = strings.Join(strings.Fields(title), " ")

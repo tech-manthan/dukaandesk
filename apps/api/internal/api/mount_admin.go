@@ -311,7 +311,7 @@ func (s *Server) mountAdmin(rt *router) {
 	}, superadmin)
 	rt.handle("GET", "/admin/audit-log", "", "Platform activity log (super-admin actions and sign-ins)", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		return s.qlist(r.Context(), `select a.*, t.name as tenant_name, u.email as user_email from audit_log a left join tenants t on t.id=a.tenant_id left join users u on u.id=a.user_id
-			where a.action like 'admin.%' or a.action like 'auth.%' order by a.id desc limit 300`)
+			where a.action like 'admin.%' or a.action like 'auth.%' or a.action like 'user.login%' or a.action like 'tenant.signup%' order by a.id desc limit 300`)
 	}, superadmin)
 	rt.handle("GET", "/admin/outbox", "", "Messages sent through the WhatsApp, SMS and email adapters (mock or real)", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		return s.qlist(r.Context(), `select o.*, t.name as tenant_name from outbox o left join tenants t on t.id=o.tenant_id order by o.created_at desc limit 200`)

@@ -4,11 +4,14 @@ package api
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -24,6 +27,8 @@ import (
 
 type Config struct {
 	JWTSecret     []byte
+	WebhookSecret []byte // signs incoming provider webhooks; never the same as JWTSecret
+	APIBaseURL    string // where this API is reachable, for webhook URLs
 	PublicBaseURL string // where the web app runs, for portal, booking and payment links
 	BackupDir     string
 	DataRegion    string
@@ -43,6 +48,14 @@ func New(db *pgxpool.Pool, cfg Config, ad *adapters.Set) *Server {
 	if cfg.PublicBaseURL == "" {
 		cfg.PublicBaseURL = "http://localhost:3000"
 	}
+	if cfg.APIBaseURL == "" {
+		cfg.APIBaseURL = "http://localhost:8080"
+	}
+	if len(cfg.WebhookSecret) == 0 {
+		m := hmac.New(sha256.New, cfg.JWTSecret)
+		m.Write([]byte("dukaandesk-webhooks"))
+		cfg.WebhookSecret = m.Sum(nil)
+	}
 	if cfg.DataRegion == "" {
 		cfg.DataRegion = "ap-south-1 (Mumbai, India)"
 	}
@@ -52,19 +65,19 @@ func New(db *pgxpool.Pool, cfg Config, ad *adapters.Set) *Server {
 // ---- request context ----
 
 type Tenant struct {
-	ID         string          `json:"id"`
-	Name       string          `json:"name"`
-	Slug       string          `json:"slug"`
-	PlanCode   string          `json:"plan_code"`
-	Industry   *string         `json:"industry"`
-	GSTIN      *string         `json:"gstin"`
-	StateCode  string          `json:"state_code"`
-	Address    *string         `json:"address"`
-	Phone      *string         `json:"phone"`
-	Email      *string         `json:"email"`
-	Branding   json.RawMessage `json:"branding"`
-	Settings   json.RawMessage `json:"settings"`
-	Status     string          `json:"status"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Slug      string          `json:"slug"`
+	PlanCode  string          `json:"plan_code"`
+	Industry  *string         `json:"industry"`
+	GSTIN     *string         `json:"gstin"`
+	StateCode string          `json:"state_code"`
+	Address   *string         `json:"address"`
+	Phone     *string         `json:"phone"`
+	Email     *string         `json:"email"`
+	Branding  json.RawMessage `json:"branding"`
+	Settings  json.RawMessage `json:"settings"`
+	Status    string          `json:"status"`
 }
 
 type User struct {
@@ -117,10 +130,12 @@ type HTTPError struct {
 
 func (e *HTTPError) Error() string { return e.Message }
 
-func Err(status int, code, msg string) *HTTPError { return &HTTPError{Status: status, Code: code, Message: msg} }
-func BadRequest(msg string) *HTTPError          { return Err(400, "bad_request", msg) }
-func NotFound() *HTTPError                      { return Err(404, "not_found", "Not found") }
-func Forbidden(msg string) *HTTPError           { return Err(403, "forbidden", msg) }
+func Err(status int, code, msg string) *HTTPError {
+	return &HTTPError{Status: status, Code: code, Message: msg}
+}
+func BadRequest(msg string) *HTTPError { return Err(400, "bad_request", msg) }
+func NotFound() *HTTPError             { return Err(404, "not_found", "Not found") }
+func Forbidden(msg string) *HTTPError  { return Err(403, "forbidden", msg) }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -133,6 +148,29 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	default:
 		json.NewEncoder(w).Encode(v)
 	}
+}
+
+// publicError turns an error into text that is safe to show to a client.
+func publicError(err error) string {
+	var he *HTTPError
+	if errors.As(err, &he) {
+		return he.Message
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "Not found"
+	}
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) {
+		switch pe.Code {
+		case "23505":
+			return "Already exists"
+		case "23503":
+			return "Linked record not found"
+		case "23514", "22P02", "22007", "22008", "23502":
+			return "Invalid value"
+		}
+	}
+	return "Something went wrong"
 }
 
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
@@ -242,9 +280,9 @@ func (rt *router) handle(method, path, feature, summary string, h H, opts ...fun
 	rt.r.Method(method, path, hf)
 }
 
-func public(ri *RouteInfo)        { ri.Auth = "public" }
-func superadmin(ri *RouteInfo)    { ri.Auth = "superadmin" }
-func needs(a string) func(*RouteInfo) { return func(ri *RouteInfo) { ri.Action = a } }
+func public(ri *RouteInfo)              { ri.Auth = "public" }
+func superadmin(ri *RouteInfo)          { ri.Auth = "superadmin" }
+func needs(a string) func(*RouteInfo)   { return func(ri *RouteInfo) { ri.Action = a } }
 func body(example any) func(*RouteInfo) { return func(ri *RouteInfo) { ri.Body = example } }
 
 func (s *Server) Routes() []RouteInfo { return s.registry }
@@ -254,9 +292,9 @@ func (s *Server) Routes() []RouteInfo { return s.registry }
 func (s *Server) cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
-		allowed := len(s.Cfg.CORSOrigins) == 0
-		for _, o := range s.Cfg.CORSOrigins {
-			if o == "*" || o == origin {
+		allowed := false
+		for _, o := range s.corsOrigins() {
+			if o == origin {
 				allowed = true
 			}
 		}
@@ -274,12 +312,30 @@ func (s *Server) cors(next http.Handler) http.Handler {
 	})
 }
 
+// corsOrigins is the allow-list: CORS_ORIGINS if set, otherwise the web app's
+// own origin, the desktop app and local development.
+func (s *Server) corsOrigins() []string {
+	if len(s.Cfg.CORSOrigins) > 0 {
+		return s.Cfg.CORSOrigins
+	}
+	out := []string{"tauri://localhost", "http://tauri.localhost", "https://tauri.localhost", "http://localhost:3000", "http://127.0.0.1:3000"}
+	if u, err := url.Parse(s.Cfg.PublicBaseURL); err == nil && u.Scheme != "" && u.Host != "" {
+		out = append(out, u.Scheme+"://"+u.Host)
+	}
+	return out
+}
+
 func bearer(r *http.Request) string {
 	h := r.Header.Get("Authorization")
 	if strings.HasPrefix(h, "Bearer ") {
 		return strings.TrimPrefix(h, "Bearer ")
 	}
-	return r.URL.Query().Get("token") // for print and download links opened in a new tab
+	// A token in the address is accepted only for print and download links opened in a new tab.
+	p := r.URL.Path
+	if r.Method == http.MethodGet && (strings.HasSuffix(p, "/print") || strings.HasSuffix(p, "/download") || strings.Contains(p, "/exports/")) {
+		return r.URL.Query().Get("token")
+	}
+	return ""
 }
 
 func clientIP(r *http.Request) string {

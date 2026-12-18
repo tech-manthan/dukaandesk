@@ -347,11 +347,11 @@ func (s *Server) mountService(rt *router) {
 	})
 	rt.handle("POST", "/contracts/{id}/renew", "renewals", "Renew a contract for another term; can raise the renewal invoice", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var in struct {
-			Months      int    `json:"months"`
-			AmountPaise int64  `json:"amount_paise"`
-			Invoice     bool   `json:"invoice"`
+			Months      int     `json:"months"`
+			AmountPaise int64   `json:"amount_paise"`
+			Invoice     bool    `json:"invoice"`
 			GSTRate     float64 `json:"gst_rate"`
-			HSN         string `json:"hsn"`
+			HSN         string  `json:"hsn"`
 		}
 		readJSON(r, &in)
 		c := C(r)

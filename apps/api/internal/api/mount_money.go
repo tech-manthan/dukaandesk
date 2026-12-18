@@ -55,20 +55,20 @@ func validGSTRate(r float64) bool {
 }
 
 var documentsRes = &Resource{
-	Name: "documents", Table: "documents", Feature: "invoicing", BranchCol: true, Search: []string{"number", "notes"},
+	Name: "documents", Table: "documents", Feature: "invoicing", BranchCol: true, ContactScoped: true, Search: []string{"number", "notes"},
 	Filters: []string{"kind", "status", "contact_id", "deal_id", "branch_id"}, Order: "t.created_at desc",
 	Cols: []Col{{Name: "notes", Kind: "text"}, {Name: "terms", Kind: "text"}, {Name: "due_date", Kind: "date"}, {Name: "status", Kind: "text"}},
 }
 
 var khataRes = &Resource{
-	Name: "khata", Table: "khata_entries", Feature: "khata", Filters: []string{"contact_id", "kind"}, Search: []string{"note"}, Order: "t.entry_date desc, t.created_at desc",
+	Name: "khata", Table: "khata_entries", Feature: "khata", ContactScoped: true, Filters: []string{"contact_id", "kind"}, Search: []string{"note"}, Order: "t.entry_date desc, t.created_at desc",
 	Cols: []Col{{Name: "contact_id", Kind: "uuid", Required: true}, {Name: "kind", Kind: "text", Required: true, Enum: []string{"gave", "got"}},
 		{Name: "amount_paise", Kind: "bigint", Required: true}, {Name: "note", Kind: "text"}, {Name: "entry_date", Kind: "date"}, {Name: "due_date", Kind: "date"},
 		{Name: "created_by", Kind: "uuid", ReadOnly: true}, {Name: "updated_at", Kind: "ts", ReadOnly: true}},
 }
 
 var cashbookRes = &Resource{
-	Name: "cashbook", Table: "cashbook", Feature: "cashbook", BranchCol: true, Filters: []string{"direction", "category", "mode", "entry_date", "branch_id"},
+	Name: "cashbook", Table: "cashbook", Feature: "cashbook", BranchCol: true, ContactScoped: true, Filters: []string{"direction", "category", "mode", "entry_date", "branch_id"},
 	Search: []string{"note", "category"}, Order: "t.entry_date desc, t.created_at desc",
 	Cols: []Col{{Name: "entry_date", Kind: "date"}, {Name: "direction", Kind: "text", Required: true, Enum: []string{"in", "out"}},
 		{Name: "amount_paise", Kind: "bigint", Required: true}, {Name: "category", Kind: "text"}, {Name: "mode", Kind: "text", Enum: []string{"cash", "upi", "bank", "card", "cheque"}},
@@ -117,15 +117,19 @@ type Priced struct {
 // price fills product details, applies a coupon or loyalty points as an extra line discount,
 // and computes GST.
 func (s *Server) price(ctx context.Context, c *Ctx, in *DocInput) (*Priced, map[string]any, error) {
-	if in.ContactID == "" {
+	if in.ContactID == "" && in.Status != "preview" {
 		return nil, nil, BadRequest("Pick a customer")
 	}
 	if len(in.Items) == 0 {
 		return nil, nil, BadRequest("Add at least one item")
 	}
-	contact, err := s.getResource(ctx, c, contactsRes, in.ContactID)
-	if err != nil {
-		return nil, nil, err
+	contact := map[string]any{}
+	if in.ContactID != "" {
+		ct, err := s.getResource(ctx, c, contactsRes, in.ContactID)
+		if err != nil {
+			return nil, nil, err
+		}
+		contact = ct
 	}
 	for i := range in.Items {
 		it := &in.Items[i]
@@ -518,6 +522,8 @@ func (s *Server) mountMoney(rt *router) {
 		if err := readJSON(r, &in); err != nil {
 			return nil, err
 		}
+		in.Status = "preview" // a preview may be asked for before a customer is picked
+		in.RedeemPoints = 0
 		p, _, err := s.price(r.Context(), C(r), &in)
 		return withStatus(200, p), err
 	}, body(DocInput{Kind: "invoice", ContactID: "uuid", Items: []gst.LineInput{{Name: "LED TV 43in", HSN: "8528", Qty: 1, RatePaise: 2899000, GSTRate: 18}}}))
@@ -640,8 +646,13 @@ func (s *Server) mountMoney(rt *router) {
 	// 6. Payments and dues
 	rt.handle("GET", "/payments", "payments", "Payments received and pending", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		q := r.URL.Query()
-		args := []any{C(r).TID()}
+		c := C(r)
+		args := []any{c.TID()}
 		where := "p.tenant_id=$1"
+		if !c.Can(auth.ActViewAll) {
+			args = append(args, c.UID())
+			where += fmt.Sprintf(" and p.contact_id in (select id from contacts where owner_id=$%d)", len(args))
+		}
 		if st := q.Get("status"); st != "" {
 			args = append(args, st)
 			where += fmt.Sprintf(" and p.status=$%d", len(args))
@@ -712,7 +723,8 @@ func (s *Server) mountMoney(rt *router) {
 		return s.qlist(r.Context(), `select d.id, d.number, d.issue_date, d.due_date, d.total_paise, d.paid_paise, d.total_paise-d.paid_paise as due_paise, d.last_reminded_at,
 			greatest(0, current_date - d.due_date) as days_overdue, ct.id as contact_id, ct.name as contact_name, ct.phone
 			from documents d join contacts ct on ct.id=d.contact_id where d.tenant_id=$1 and d.kind='invoice' and d.deleted_at is null and d.status in ('issued','partial')
-			order by d.due_date nulls last`, C(r).TID())
+			and ($2 or ct.owner_id::text=$3 or d.created_by::text=$3)
+			order by d.due_date nulls last`, C(r).TID(), C(r).Can(auth.ActViewAll), C(r).UID())
 	})
 	rt.handle("POST", "/dues/remind", "payments", "Send payment reminders with a pay link (all overdue, or the invoice ids given)", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var in struct {
@@ -758,8 +770,8 @@ func (s *Server) mountMoney(rt *router) {
 	rt.handle("GET", "/khata/balances", "khata", "What each customer owes you (positive) or you owe them (negative)", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		return s.qlist(r.Context(), `select ct.id as contact_id, ct.name, ct.phone, sum(case when k.kind='gave' then k.amount_paise else -k.amount_paise end) as balance_paise,
 			max(k.entry_date) as last_entry, min(k.due_date) filter (where k.kind='gave') as earliest_due
-			from khata_entries k join contacts ct on ct.id=k.contact_id where k.tenant_id=$1 and k.deleted_at is null group by ct.id having sum(case when k.kind='gave' then k.amount_paise else -k.amount_paise end) <> 0
-			order by 4 desc`, C(r).TID())
+			from khata_entries k join contacts ct on ct.id=k.contact_id where k.tenant_id=$1 and k.deleted_at is null and ($2 or ct.owner_id::text=$3) group by ct.id having sum(case when k.kind='gave' then k.amount_paise else -k.amount_paise end) <> 0
+			order by 4 desc`, C(r).TID(), C(r).Can(auth.ActViewAll), C(r).UID())
 	})
 	rt.handle("GET", "/contacts/{id}/khata", "khata", "One customer's khata with running balance", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		c := C(r)
@@ -981,18 +993,22 @@ var docTpl = template.Must(template.New("doc").Funcs(template.FuncMap{
 	"inr":   func(v any) string { return gst.FormatINR(int64(num(v))) },
 	"words": func(v any) string { return gst.AmountInWords(int64(num(v))) },
 	"state": func(code any) string { return gst.StateCodes[str(code)] + " (" + str(code) + ")" },
-	"pct":   func(v any) string { return strings.TrimSuffix(strings.TrimSuffix(fmt.Sprintf("%.2f", num(v)), "0"), ".0") + "%" },
-	"half":  func(v any) string { return strings.TrimSuffix(strings.TrimSuffix(fmt.Sprintf("%.2f", num(v)/2), "0"), ".0") + "%" },
-	"gt0":   func(v any) bool { return num(v) > 0 },
-	"add1":  func(i int) int { return i + 1 },
+	"pct": func(v any) string {
+		return strings.TrimSuffix(strings.TrimSuffix(fmt.Sprintf("%.2f", num(v)), "0"), ".0") + "%"
+	},
+	"half": func(v any) string {
+		return strings.TrimSuffix(strings.TrimSuffix(fmt.Sprintf("%.2f", num(v)/2), "0"), ".0") + "%"
+	},
+	"gt0":  func(v any) bool { return num(v) > 0 },
+	"add1": func(i int) int { return i + 1 },
 }).Parse(`<!doctype html><html><head><meta charset="utf-8"><title>{{.Title}} {{.Doc.number}}</title>
 <style>
-@page{size:A4;margin:12mm}body{font-family:Inter,"Noto Sans Devanagari",Arial,sans-serif;color:#151a2d;font-size:12px;margin:0}
-.wrap{max-width:800px;margin:0 auto;padding:16px}h1{font-family:"Space Grotesk",Arial,sans-serif;font-size:20px;margin:0;color:#2D4BD1}
-.top{display:flex;justify-content:space-between;border-bottom:3px solid #F2A516;padding-bottom:10px;margin-bottom:12px}
+@page{size:A4;margin:12mm}body{font-family:Mukta,"Noto Sans Devanagari",Arial,sans-serif;color:#121C1B;font-size:12px;margin:0}
+.wrap{max-width:800px;margin:0 auto;padding:16px}h1{font-family:"Baloo 2",Arial,sans-serif;font-size:20px;margin:0;color:#0B6E69}
+.top{display:flex;justify-content:space-between;border-bottom:3px solid #F5A524;padding-bottom:10px;margin-bottom:12px}
 .muted{color:#5b6178}table{width:100%;border-collapse:collapse;margin-top:10px}th,td{border:1px solid #d8dbe6;padding:6px;text-align:left}
 th{background:#eef1fc}td.n,th.n{text-align:right}.tot td{font-weight:600}.grid{display:flex;gap:16px}.grid>div{flex:1}
-.badge{display:inline-block;background:#F2A516;color:#151a2d;border-radius:4px;padding:2px 6px;font-weight:600}
+.badge{display:inline-block;background:#F5A524;color:#121C1B;border-radius:4px;padding:2px 6px;font-weight:600}
 @media print{.noprint{display:none}}
 </style></head><body><div class="wrap">
 <div class="noprint" style="text-align:right"><button onclick="window.print()">Print</button></div>

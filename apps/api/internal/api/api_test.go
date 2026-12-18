@@ -21,7 +21,7 @@ import (
 )
 
 // These tests run against a real PostgreSQL database. Set TEST_DATABASE_URL,
-// or have postgres://postgres@localhost:5432/minicrm_test available.
+// or have postgres://postgres:postgres@localhost:5432/minicrm_test available.
 // The test database is wiped at the start of each run.
 
 var (
@@ -39,7 +39,7 @@ func setup(t *testing.T) {
 		ctx := context.Background()
 		url := os.Getenv("TEST_DATABASE_URL")
 		if url == "" {
-			url = "postgres://postgres@localhost:5432/minicrm_test?sslmode=disable"
+			url = "postgres://postgres:postgres@localhost:5432/minicrm_test?sslmode=disable"
 		}
 		pool, setupE = db.Connect(ctx, url)
 		if setupE != nil {

@@ -365,7 +365,7 @@ func (s *Server) mountGrowth(rt *router) {
 				}
 				m["connected"] = h["enabled"]
 				if pr["kind"] == "leads" {
-					m["webhook_url"] = fmt.Sprintf("%s/api/public/webhooks/leads/%s/%s", strings.TrimRight(s.Cfg.PublicBaseURL, "/"), pr["key"], h["webhook_key"])
+					m["webhook_url"] = fmt.Sprintf("%s/api/public/webhooks/leads/%s/%s", strings.TrimRight(s.Cfg.APIBaseURL, "/"), pr["key"], h["webhook_key"])
 				}
 			}
 			out = append(out, m)
@@ -406,7 +406,11 @@ func (s *Server) mountGrowth(rt *router) {
 		return withStatus(200, out), err
 	}, needs(auth.ActSettings))
 	rt.handle("POST", "/integrations/{provider}/rotate-key", "integrations", "Make a new webhook address (the old one stops working)", func(w http.ResponseWriter, r *http.Request) (any, error) {
-		return s.qmap(r.Context(), `update integrations set webhook_key=encode(gen_random_bytes(12),'hex') where tenant_id=$1 and provider=$2 returning to_jsonb(integrations.*)`, C(r).TID(), chi.URLParam(r, "provider"))
+		if !providerKnown(chi.URLParam(r, "provider")) {
+			return nil, NotFound()
+		}
+		return s.qmap(r.Context(), `insert into integrations (tenant_id, provider) values ($1,$2)
+			on conflict (tenant_id, provider) do update set webhook_key=encode(gen_random_bytes(12),'hex') returning to_jsonb(integrations.*)`, C(r).TID(), chi.URLParam(r, "provider"))
 	}, needs(auth.ActSettings))
 	rt.handle("GET", "/exports/tally", "integrations", "Sales vouchers as Tally Prime XML (?from=&to=)", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		c := C(r)

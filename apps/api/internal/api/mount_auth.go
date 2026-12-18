@@ -70,6 +70,11 @@ func (s *Server) Signup(ctx context.Context, in SignupReq) (map[string]any, erro
 	}
 	plan, status := "pro", "trial"
 	if in.Plan != "" {
+		var ok bool
+		s.DB.QueryRow(ctx, `select exists(select 1 from plans where code=$1 and active)`, in.Plan).Scan(&ok)
+		if !ok {
+			return nil, BadRequest("Unknown plan")
+		}
 		plan = in.Plan
 	}
 	if in.Language == "" {

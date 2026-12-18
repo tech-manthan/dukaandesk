@@ -91,7 +91,6 @@ var templatesRes = &Resource{
 		{Name: "channel", Kind: "text", Enum: []string{"whatsapp", "sms", "email"}}, {Name: "language", Kind: "text"}},
 }
 
-
 func (s *Server) defaultPipeline(ctx context.Context, tid string) (string, []Stage, error) {
 	var id string
 	var sb []byte
@@ -208,10 +207,23 @@ func (s *Server) mountCore(rt *router) {
 		if !ok {
 			row["stage"] = stages[0].Key
 		}
+		if str(row["source"]) == "" {
+			var src *string
+			s.DB.QueryRow(ctx, `select source from contacts where id::text=$1`, str(row["contact_id"])).Scan(&src)
+			if src != nil {
+				row["source"] = *src
+			}
+		}
 		return nil
 	}
 	dealsRes.AfterSave = func(ctx context.Context, c *Ctx, d map[string]any, create bool) {
 		if create {
+			var status string
+			if s.DB.QueryRow(ctx, `update deals set status=case when stage in (select x->>'key' from pipelines p, jsonb_array_elements(p.stages) x where p.id=deals.pipeline_id and x->>'kind'='won') then 'won'
+				when stage in (select x->>'key' from pipelines p, jsonb_array_elements(p.stages) x where p.id=deals.pipeline_id and x->>'kind'='lost') then 'lost' else status end,
+				closed_at=case when status='open' then closed_at else coalesce(closed_at, now()) end where id::text=$1 returning status`, str(d["id"])).Scan(&status) == nil {
+				d["status"] = status
+			}
 			s.logActivity(ctx, c, d["contact_id"], d["id"], "deal", "New deal: "+str(d["title"]), nil)
 		}
 	}
@@ -465,12 +477,17 @@ func (s *Server) applySync(ctx context.Context, c *Ctx, ops []SyncOp) map[string
 		out, err := s.applyOp(ctx, c, op)
 		if err != nil {
 			res["ok"] = false
-			res["error"] = err.Error()
+			res["error"] = publicError(err)
 		} else {
 			res["ok"] = true
 			res["record"] = out
 		}
 		rb, _ := json.Marshal(res)
+		if res["ok"] != true {
+			// Failed ops are not remembered, so the client can fix the data and resend the same op_id.
+			results = append(results, res)
+			continue
+		}
 		s.DB.Exec(ctx, `insert into sync_ops(op_id,tenant_id,user_id,result) values($1,$2,$3,$4::text::jsonb) on conflict do nothing`, op.OpID, c.TID(), c.UID(), string(rb))
 		results = append(results, res)
 	}
@@ -504,6 +521,9 @@ func (s *Server) applyOp(ctx context.Context, c *Ctx, op SyncOp) (map[string]any
 	switch op.Action {
 	case "create":
 		// A client-made id lets the phone link records created offline (e.g. a task for a new contact).
+		if op.ID != "" && op.Data["id"] == nil {
+			op.Data["id"] = op.ID
+		}
 		out, err := s.saveResource(ctx, c, res, "", op.Data)
 		if err == nil && res == khataRes {
 			s.afterKhata(ctx, c, out)

@@ -501,7 +501,7 @@ func (s *Server) sendToAudience(ctx context.Context, c *Ctx, channel, body strin
 }
 
 func dateRange(from, to string) (string, string) {
-	now := time.Now()
+	now := time.Now().In(ist())
 	if to == "" {
 		to = now.Format("2006-01-02")
 	}
@@ -518,15 +518,21 @@ func (s *Server) dashboard(ctx context.Context, c *Ctx, from, to, branch string)
 	own := ""
 	if !all {
 		args = append(args, c.UID())
-		own = fmt.Sprintf(" and owner_id = $%d", len(args))
+		own = fmt.Sprintf(" and owner_id = $%d::text::uuid", len(args))
 	}
 	br := ""
 	if branch != "" && c.Flags["multi_branch"] {
 		args = append(args, branch)
 		br = fmt.Sprintf(" and branch_id = $%d::text::uuid", len(args))
 	}
+	// Declare every argument up front so each query may use only some of them.
+	decl := []string{"$1::uuid as a1", "$2::text as a2", "$3::text as a3"}
+	for i := 4; i <= len(args); i++ {
+		decl = append(decl, fmt.Sprintf("$%d::text as a%d", i, i))
+	}
+	prefix := "with _args as (select " + strings.Join(decl, ", ") + ") "
 	q := func(sql string) any {
-		v, err := s.qjson(ctx, strings.ReplaceAll(strings.ReplaceAll(sql, "{own}", own), "{br}", br), args...)
+		v, err := s.qjson(ctx, prefix+strings.ReplaceAll(strings.ReplaceAll(sql, "{own}", own), "{br}", br), args...)
 		if err != nil {
 			s.Log.Warn("dashboard query", "err", err)
 			return nil
@@ -566,7 +572,7 @@ func (s *Server) dashboard(ctx context.Context, c *Ctx, from, to, branch string)
 	}
 	if c.Flags["followups"] {
 		args2 := []any{c.TID(), c.UID()}
-		v, _ := s.qjson(ctx, `select jsonb_build_object('overdue', count(*) filter (where due_at < now()), 'today', count(*) filter (where due_at::date = current_date)) from tasks where tenant_id=$1 and status='open' and deleted_at is null and (assignee_id=$2 or owner_id=$2)`, args2...)
+		v, _ := s.qjson(ctx, `select jsonb_build_object('overdue', count(*) filter (where due_at < now()), 'today', count(*) filter (where (due_at at time zone 'Asia/Kolkata')::date = (now() at time zone 'Asia/Kolkata')::date)) from tasks where tenant_id=$1 and status='open' and deleted_at is null and (assignee_id=$2 or owner_id=$2)`, args2...)
 		out["my_followups"] = v
 	}
 	if c.Flags["lead_scoring"] {

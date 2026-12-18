@@ -49,12 +49,12 @@ func CheckPassword(hash, pw string) bool {
 // Actions that are limited by role. Everything else is open to any signed-in user of the business,
 // subject to the module being on and to owner scoping (sales staff see their own records).
 const (
-	ActSettings = "settings"  // business settings, branding, flags, templates, integrations
-	ActStaff    = "staff"     // add or change staff
-	ActDelete   = "delete"    // delete records
-	ActViewAll  = "view_all"  // see every salesperson's records
-	ActReports  = "reports"   // business-wide reports and cash
-	ActExport   = "export"    // backups, exports, audit log
+	ActSettings = "settings" // business settings, branding, flags, templates, integrations
+	ActStaff    = "staff"    // add or change staff
+	ActDelete   = "delete"   // delete records
+	ActViewAll  = "view_all" // see every salesperson's records
+	ActReports  = "reports"  // business-wide reports and cash
+	ActExport   = "export"   // backups, exports, audit log
 )
 
 var rolePerms = map[string]map[string]bool{

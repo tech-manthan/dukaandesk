@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/google/uuid"
 	"net/http"
 	"slices"
 	"strconv"
@@ -113,10 +114,12 @@ type Resource struct {
 	Search      []string // columns searched by ?q=
 	Filters     []string // columns that can be filtered by ?col=value
 	OwnerScoped bool     // sales staff only see rows they own
-	BranchCol   bool     // has branch_id; managers in a branch see their branch
-	Order       string
-	Event       string // emitted as <Event>.created / .updated
-	DeleteAct   string // permission needed to delete; default ActDelete
+	// ContactScoped: staff without view_all only see rows of contacts they own (or rows they made).
+	ContactScoped bool
+	BranchCol     bool // has branch_id; managers in a branch see their branch
+	Order         string
+	Event         string // emitted as <Event>.created / .updated
+	DeleteAct     string // permission needed to delete; default ActDelete
 	// Hooks
 	BeforeSave func(ctx context.Context, c *Ctx, row map[string]any, create bool) error
 	AfterSave  func(ctx context.Context, c *Ctx, saved map[string]any, create bool)
@@ -139,7 +142,22 @@ func (s *Server) scope(c *Ctx, res *Resource, alias string, args *[]any) string 
 	w := []string{fmt.Sprintf("%s.tenant_id = $%d", alias, len(*args)), alias + ".deleted_at is null"}
 	if res.OwnerScoped && !c.Can("view_all") {
 		*args = append(*args, c.UID())
-		w = append(w, fmt.Sprintf("(%s.owner_id = $%d)", alias, len(*args)))
+		if res.has("assignee_id") {
+			w = append(w, fmt.Sprintf("(%s.owner_id = $%d or %s.assignee_id = $%d)", alias, len(*args), alias, len(*args)))
+		} else {
+			w = append(w, fmt.Sprintf("(%s.owner_id = $%d)", alias, len(*args)))
+		}
+	}
+	if res.ContactScoped && !c.Can("view_all") {
+		*args = append(*args, c.UID())
+		cond := fmt.Sprintf("%s.contact_id in (select id from contacts where owner_id = $%d)", alias, len(*args))
+		if res.has("created_by") {
+			cond = fmt.Sprintf("(%s or %s.created_by = $%d)", cond, alias, len(*args))
+		}
+		if !res.has("contact_id") {
+			cond = fmt.Sprintf("%s.created_by = $%d", alias, len(*args))
+		}
+		w = append(w, cond)
 	}
 	if res.BranchCol && c.Flags["multi_branch"] && c.User.BranchID != nil && c.User.Role != "owner" && c.User.Role != "admin" {
 		*args = append(*args, *c.User.BranchID)
@@ -225,6 +243,19 @@ func (s *Server) saveResource(ctx context.Context, c *Ctx, res *Resource, id str
 		}
 	}
 	cols, vals := []string{}, []any{}
+	if create {
+		// A client-made uuid lets the phone and desktop link records created offline.
+		if cid := str(in["id"]); cid != "" {
+			if _, err := uuid.Parse(cid); err != nil {
+				return nil, BadRequest("id must be a UUID")
+			}
+			cols = append(cols, "id")
+			vals = append(vals, cid)
+		}
+	}
+	if err := s.checkRefs(ctx, c, res, in); err != nil {
+		return nil, err
+	}
 	for _, col := range res.Cols {
 		v, present := in[col.Name]
 		if !present {
@@ -254,10 +285,13 @@ func (s *Server) saveResource(ctx context.Context, c *Ctx, res *Resource, id str
 		names := []string{"tenant_id"}
 		args := []any{c.TID()}
 		for i, n := range cols {
-			col, _ := res.col(n)
+			cast := "::uuid"
+			if col, ok := res.col(n); ok {
+				cast = col.cast()
+			}
 			names = append(names, n)
 			args = append(args, vals[i])
-			ph = append(ph, fmt.Sprintf("$%d%s", len(args), col.cast()))
+			ph = append(ph, fmt.Sprintf("$%d%s", len(args), cast))
 		}
 		sql := fmt.Sprintf(`insert into %s (%s) values (%s) returning to_jsonb(%s.*)`, res.Table, strings.Join(names, ","), strings.Join(ph, ","), res.Table)
 		if err := s.DB.QueryRow(ctx, sql, args...).Scan(&b); err != nil {
@@ -418,4 +452,34 @@ func num(v any) float64 {
 		return f
 	}
 	return 0
+}
+
+// refTables maps reference columns to the table they point at, so a record can
+// only link to rows of the same business.
+var refTables = map[string]string{
+	"contact_id": "contacts", "referred_by": "contacts", "deal_id": "deals", "pipeline_id": "pipelines",
+	"owner_id": "users", "assignee_id": "users", "user_id": "users", "staff_id": "users", "created_by": "users",
+	"branch_id": "branches", "service_id": "appointment_services", "document_id": "documents", "product_id": "products",
+}
+
+func (s *Server) checkRefs(ctx context.Context, c *Ctx, res *Resource, in map[string]any) error {
+	for _, col := range res.Cols {
+		table, ok := refTables[col.Name]
+		if !ok || col.Kind != "uuid" {
+			continue
+		}
+		v := str(in[col.Name])
+		if v == "" {
+			continue
+		}
+		if _, err := uuid.Parse(v); err != nil {
+			return BadRequest(col.Name + " must be a UUID")
+		}
+		var okRow bool
+		s.DB.QueryRow(ctx, `select exists(select 1 from `+table+` where id=$1::uuid and tenant_id=$2)`, v, c.TID()).Scan(&okRow)
+		if !okRow {
+			return BadRequest(col.Name + " not found")
+		}
+	}
+	return nil
 }
