@@ -60,7 +60,11 @@ func main() {
 	if cmd == "openapi" {
 		s := api.New(nil, cfg, ad)
 		s.Handler()
-		b, _ := json.MarshalIndent(s.OpenAPI(), "", "  ")
+		b, err := json.MarshalIndent(s.OpenAPI(), "", "  ")
+		if err != nil {
+			slog.Error("openapi", "err", err)
+			os.Exit(1)
+		}
 		fmt.Println(string(b))
 		return
 	}

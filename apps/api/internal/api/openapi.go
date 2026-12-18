@@ -115,3 +115,39 @@ func opID(method, path string) string {
 	}
 	return out
 }
+
+// resExample makes a request-body example for a generic resource from its columns.
+func resExample(res *Resource) map[string]any {
+	out := map[string]any{}
+	for _, c := range res.Cols {
+		if c.ReadOnly {
+			continue
+		}
+		var v any
+		switch c.Kind {
+		case "bigint", "int":
+			v = 0
+		case "numeric":
+			v = 0.0
+		case "bool":
+			v = true
+		case "json":
+			v = map[string]any{}
+		case "textarr", "uuidarr":
+			v = []string{}
+		case "date":
+			v = "2026-12-31"
+		case "ts":
+			v = "2026-12-31T10:00:00+05:30"
+		case "uuid":
+			v = "00000000-0000-0000-0000-000000000000"
+		default:
+			v = ""
+			if len(c.Enum) > 0 {
+				v = c.Enum[0]
+			}
+		}
+		out[c.Name] = v
+	}
+	return out
+}

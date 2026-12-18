@@ -329,7 +329,7 @@ func (rt *router) mountResource(res *Resource) {
 		}
 		stripInternal(in)
 		return s.saveResource(r.Context(), C(r), res, "", in)
-	}, body(res))
+	}, body(resExample(res)))
 	rt.handle("PATCH", base+"/{id}", res.Feature, "Update "+label, func(w http.ResponseWriter, r *http.Request) (any, error) {
 		in := map[string]any{}
 		if err := readJSON(r, &in); err != nil {
@@ -340,7 +340,7 @@ func (rt *router) mountResource(res *Resource) {
 			delete(in, "owner_id") // only managers and owners can reassign
 		}
 		return s.saveResource(r.Context(), C(r), res, chi.URLParam(r, "id"), in)
-	}, body(res))
+	}, body(resExample(res)))
 	del := res.DeleteAct
 	if del == "" {
 		del = "delete"
