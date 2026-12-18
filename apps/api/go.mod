@@ -1,4 +1,4 @@
-module github.com/minicrm/api
+module github.com/dukaandesk/api
 
 go 1.27.5
 
