@@ -35,6 +35,13 @@ func newLimiter(n int, window time.Duration) *limiter {
 func (l *limiter) allow(key string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if len(l.hits) > 50000 { // keep memory bounded when many addresses hit us
+		for k, ts := range l.hits {
+			if len(ts) == 0 || now.Sub(ts[len(ts)-1]) >= l.window {
+				delete(l.hits, k)
+			}
+		}
+	}
 	keep := l.hits[key][:0]
 	for _, t := range l.hits[key] {
 		if now.Sub(t) < l.window {
@@ -50,9 +57,14 @@ func (l *limiter) allow(key string, now time.Time) bool {
 }
 
 var publicLimit = newLimiter(20, time.Minute)
+var authLimit = newLimiter(10, time.Minute)
 
 func (s *Server) limited(r *http.Request, bucket string) error {
-	if !publicLimit.allow(bucket+":"+clientIP(r), s.Now()) {
+	l := publicLimit
+	if strings.HasPrefix(bucket, "auth") {
+		l = authLimit
+	}
+	if !l.allow(bucket+":"+s.clientIP(r), s.Now()) {
 		return Err(429, "too_many", "Too many tries. Please wait a minute.")
 	}
 	return nil
@@ -84,7 +96,10 @@ func (s *Server) portalCtx(ctx context.Context, token string) (*Ctx, map[string]
 	if err != nil {
 		return nil, nil, NotFound()
 	}
-	if c.Tenant.Status == "suspended" || !c.Flags["customer_portal"] {
+	if c.Tenant.Status == "suspended" {
+		return nil, nil, NotFound()
+	}
+	if !c.Flags["customer_portal"] {
 		return nil, nil, Err(403, "feature_off", "This business has not switched on the customer portal")
 	}
 	return c, contact, nil

@@ -65,6 +65,7 @@ func setup(t *testing.T) {
 type client struct {
 	t     *testing.T
 	token string
+	ip    string // fixed caller address; empty means a fresh one per request
 }
 
 type resp struct {
@@ -105,7 +106,12 @@ func (c *client) do(method, path string, body any, hdr ...string) resp {
 	}
 	req := httptest.NewRequest(method, "/api"+path, &buf)
 	req.Header.Set("Content-Type", "application/json")
-	req.RemoteAddr = "10.0.0.1:1234"
+	if c.ip != "" {
+		req.RemoteAddr = c.ip + ":1234"
+	} else {
+		k := uniq()
+		req.RemoteAddr = fmt.Sprintf("10.%d.%d.%d:1234", k/65536%256, k/256%256, k%256)
+	}
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}

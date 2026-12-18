@@ -15,6 +15,8 @@ type Claims struct {
 	Role     string `json:"role"`
 	// ImpersonatedBy is set when a super-admin opens a business for support.
 	ImpersonatedBy string `json:"imp,omitempty"`
+	// Ver must match users.token_version; changing the password or signing out everywhere bumps it.
+	Ver int `json:"ver"`
 	jwt.RegisteredClaims
 }
 

@@ -153,6 +153,12 @@ func (s *Server) book(ctx context.Context, c *Ctx, serviceID, contactID string, 
 	}
 	if staffID == "" {
 		staffID = pick.StaffID
+	} else {
+		var ok bool
+		s.DB.QueryRow(ctx, `select exists(select 1 from users where id::text=$1 and tenant_id=$2 and active)`, staffID, c.TID()).Scan(&ok)
+		if !ok {
+			return nil, BadRequest("Staff member not found")
+		}
 	}
 	appt, err := s.qmap(ctx, `insert into appointments (tenant_id, service_id, contact_id, staff_id, starts_at, ends_at, notes, source) values ($1,$2::text::uuid,$3::text::uuid,nullif($4,'')::uuid,$5,$6,nullif($7,''),$8) returning to_jsonb(appointments.*)`,
 		c.TID(), serviceID, contactID, staffID, pick.Start, pick.End, notes, source)

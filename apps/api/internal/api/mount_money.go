@@ -7,6 +7,7 @@ import (
 	"html/template"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -275,6 +276,11 @@ func (s *Server) createDocument(ctx context.Context, c *Ctx, in DocInput, conver
 	p, contact, err := s.price(ctx, c, &in)
 	if err != nil {
 		return nil, err
+	}
+	if in.DealID != "" {
+		if _, err := s.getResource(ctx, c, dealsRes, in.DealID); err != nil {
+			return nil, BadRequest("Deal not found")
+		}
 	}
 	issue := s.Now().In(ist())
 	if in.IssueDate != "" {
@@ -703,6 +709,11 @@ func (s *Server) mountMoney(rt *router) {
 			in.ContactID = str(doc["contact_id"])
 		} else if in.ContactID == "" {
 			return nil, BadRequest("Pick an invoice or a customer")
+		} else if _, err := s.getResource(r.Context(), c, contactsRes, in.ContactID); err != nil {
+			return nil, BadRequest("Customer not found")
+		}
+		if !slices.Contains([]string{"cash", "upi", "bank", "card", "cheque"}, in.Method) && in.Method != "" {
+			return nil, BadRequest("method is cash, upi, bank, card or cheque")
 		}
 		if in.Method == "" {
 			in.Method = "cash"

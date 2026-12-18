@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -29,6 +30,7 @@ type Config struct {
 	JWTSecret     []byte
 	WebhookSecret []byte // signs incoming provider webhooks; never the same as JWTSecret
 	APIBaseURL    string // where this API is reachable, for webhook URLs
+	TrustProxy    bool   // believe X-Forwarded-For (only behind our own proxy)
 	PublicBaseURL string // where the web app runs, for portal, booking and payment links
 	BackupDir     string
 	DataRegion    string
@@ -205,9 +207,23 @@ func readJSON(r *http.Request, v any) error {
 	if r.Body == nil {
 		return BadRequest("Body required")
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 12<<20))
+	limit := int64(1 << 20)
+	p := r.URL.Path
+	if strings.HasSuffix(p, "/files") || strings.HasSuffix(p, "/voice-notes") || strings.HasSuffix(p, "/card-scan") || strings.HasSuffix(p, "/contacts/import") || strings.HasSuffix(p, "/sync") {
+		limit = 12 << 20
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, limit))
 	if err := dec.Decode(v); err != nil {
-		return BadRequest("Invalid JSON: " + err.Error())
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			return Err(413, "too_large", "That request is too big")
+		}
+		return BadRequest("That isn't valid JSON")
+	}
+	// Keys starting with __internal_ are markers that trusted server code sets on a row
+	// (for read-only columns). They must never come from a client.
+	if m, ok := v.(*map[string]any); ok {
+		stripInternal(*m)
 	}
 	return nil
 }
@@ -338,27 +354,48 @@ func bearer(r *http.Request) string {
 	return ""
 }
 
-func clientIP(r *http.Request) string {
-	if f := r.Header.Get("X-Forwarded-For"); f != "" {
-		return strings.TrimSpace(strings.Split(f, ",")[0])
+// clientIP is the caller's address. X-Forwarded-For is only believed when the API
+// runs behind a proxy we trust (TRUST_PROXY=1), otherwise anyone could fake it to
+// dodge rate limits or hide in the audit log.
+func (s *Server) clientIP(r *http.Request) string {
+	if s.Cfg.TrustProxy {
+		if f := r.Header.Get("X-Forwarded-For"); f != "" {
+			parts := strings.Split(f, ",")
+			return strings.TrimSpace(parts[len(parts)-1])
+		}
 	}
-	return r.RemoteAddr
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
 }
 
 func (s *Server) loadCtx(ctx context.Context, claims *auth.Claims) (*Ctx, error) {
 	c := &Ctx{ImpersonatedBy: claims.ImpersonatedBy}
 	var ub []byte
-	err := s.DB.QueryRow(ctx, `select to_jsonb(u) - 'password_hash' from users u where id=$1 and active`, claims.UserID).Scan(&ub)
-	if err != nil {
+	var ver int
+	err := s.DB.QueryRow(ctx, `select to_jsonb(u) - 'password_hash' - 'failed_logins' - 'locked_until' - 'token_version', token_version from users u where id=$1 and active`, claims.UserID).Scan(&ub, &ver)
+	if err != nil || ver != claims.Ver {
 		return nil, Err(401, "unauthorized", "Please sign in again")
+	}
+	if claims.ImpersonatedBy != "" {
+		var ok bool
+		s.DB.QueryRow(ctx, `select exists(select 1 from users where id::text=$1 and role='superadmin' and active)`, claims.ImpersonatedBy).Scan(&ok)
+		if !ok {
+			return nil, Err(401, "unauthorized", "Please sign in again")
+		}
 	}
 	c.User = &User{}
 	if err := json.Unmarshal(ub, c.User); err != nil {
 		return nil, err
 	}
-	tid := claims.TenantID
-	if tid == "" && c.User.TenantID != nil {
+	tid := ""
+	if c.User.TenantID != nil {
 		tid = *c.User.TenantID
+	}
+	if claims.TenantID != tid {
+		return nil, Err(401, "unauthorized", "Please sign in again")
 	}
 	if tid != "" {
 		t, fl, err := s.tenantWithFlags(ctx, tid)
@@ -435,7 +472,7 @@ func (s *Server) requireUser(feature, action string, next http.Handler) http.Han
 			writeJSON(w, 403, Forbidden("Open a business first"))
 			return
 		}
-		c.IP = clientIP(r)
+		c.IP = s.clientIP(r)
 		if feature != "" && !c.Flags[feature] {
 			f, _ := flags.Get(feature)
 			writeJSON(w, 403, &HTTPError{Status: 403, Code: "feature_off", Feature: feature, Message: fmt.Sprintf("%s is not switched on for this business", f.Name)})
@@ -461,7 +498,7 @@ func (s *Server) requireSuperAdmin(next http.Handler) http.Handler {
 			writeJSON(w, 403, Forbidden("Super-admin only"))
 			return
 		}
-		c.IP = clientIP(r)
+		c.IP = s.clientIP(r)
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, c)))
 	})
 }
@@ -493,6 +530,21 @@ func (s *Server) Audit(ctx context.Context, c *Ctx, action, entity, entityID str
 func (s *Server) Handler() http.Handler {
 	r := chi.NewRouter()
 	r.Use(s.cors)
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			h := w.Header()
+			h.Set("X-Content-Type-Options", "nosniff")
+			h.Set("Referrer-Policy", "no-referrer")
+			h.Set("X-Frame-Options", "DENY")
+			h.Set("Cross-Origin-Resource-Policy", "same-site")
+			// HTML pages (invoice print, mock checkout) set their own policy; JSON gets a locked-down one.
+			h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; form-action 'self'")
+			if strings.HasPrefix(req.URL.Path, "/api/public/portal") || strings.HasPrefix(req.URL.Path, "/api/auth") {
+				h.Set("Cache-Control", "no-store")
+			}
+			next.ServeHTTP(w, req)
+		})
+	})
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			defer func() {

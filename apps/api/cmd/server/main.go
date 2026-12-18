@@ -51,10 +51,23 @@ func main() {
 		slog.Warn("JWT_SECRET is not set; using the development secret")
 	}
 	whSecret := env("WEBHOOK_SECRET", "dev-only-webhook-secret-change-me")
+	if os.Getenv("APP_ENV") == "production" {
+		for _, k := range []string{"JWT_SECRET", "WEBHOOK_SECRET", "SUPERADMIN_PASSWORD", "CORS_ORIGINS", "PUBLIC_BASE_URL", "API_BASE_URL"} {
+			if os.Getenv(k) == "" {
+				slog.Error("must be set in production", "var", k)
+				os.Exit(1)
+			}
+		}
+		if len(secret) < 32 || len(whSecret) < 32 {
+			slog.Error("JWT_SECRET and WEBHOOK_SECRET need at least 32 characters")
+			os.Exit(1)
+		}
+	}
 	cfg := api.Config{
 		JWTSecret:     []byte(secret),
 		WebhookSecret: []byte(whSecret),
 		APIBaseURL:    apiBase,
+		TrustProxy:    os.Getenv("TRUST_PROXY") == "1",
 		PublicBaseURL: env("PUBLIC_BASE_URL", "http://localhost:3000"),
 		BackupDir:     env("BACKUP_DIR", "./data/backups"),
 		DataRegion:    os.Getenv("DATA_REGION"),
@@ -104,6 +117,10 @@ func main() {
 		migrate()
 		fmt.Println("database is up to date")
 	case "seed":
+		if os.Getenv("APP_ENV") == "production" {
+			slog.Error("the demo seed is for development only")
+			os.Exit(1)
+		}
 		migrate()
 		msg, err := s.SeedDemo(ctx)
 		if err != nil {

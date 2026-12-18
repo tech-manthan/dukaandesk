@@ -52,7 +52,7 @@
         "worker-src": "'self' blob:"
       },
       "dangerousDisableAssetCspModification": ["style-src"],
-      "freezePrototype": false,
+      "freezePrototype": true,
       "capabilities": ["main-window"],
       "assetProtocol": { "enable": false }
     }

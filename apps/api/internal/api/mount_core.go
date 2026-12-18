@@ -311,8 +311,17 @@ func (s *Server) mountCore(rt *router) {
 		if !auth.ValidRole(in.Role) || in.Role == "owner" {
 			return nil, BadRequest("Role must be admin, manager, sales or staff")
 		}
-		if len(in.Password) < 8 {
-			return nil, BadRequest("Password needs 8+ characters")
+		if in.Role == "admin" && c.User.Role != "owner" {
+			return nil, Forbidden("Only the owner can add an admin")
+		}
+		if msg := weakPassword(in.Password); msg != "" {
+			return nil, BadRequest(msg)
+		}
+		if err := s.checkBranch(r.Context(), c, in.BranchID); err != nil {
+			return nil, err
+		}
+		if err := checkPermissions(in.Permissions); err != nil {
+			return nil, err
 		}
 		var plan struct{ max, count int }
 		s.DB.QueryRow(r.Context(), `select p.max_users, (select count(*) from users where tenant_id=$1 and active) from tenants t join plans p on p.code=t.plan_code where t.id=$1`, c.TID()).Scan(&plan.max, &plan.count)
@@ -356,8 +365,27 @@ func (s *Server) mountCore(rt *router) {
 			return nil, BadRequest("Bad role")
 		}
 		perms := "null"
-		if len(in.Permissions) > 0 {
+		if len(in.Permissions) > 0 && string(in.Permissions) != "null" {
+			var pm map[string]bool
+			if err := json.Unmarshal(in.Permissions, &pm); err != nil {
+				return nil, BadRequest("permissions must be {action: true/false}")
+			}
+			if err := checkPermissions(pm); err != nil {
+				return nil, err
+			}
 			perms = string(in.Permissions)
+		}
+		if err := s.checkBranch(r.Context(), c, in.BranchID); err != nil {
+			return nil, err
+		}
+		if id == c.UID() && (in.Role != nil || len(in.Permissions) > 0 || in.Active != nil) {
+			return nil, Forbidden("You can't change your own role, permissions or access")
+		}
+		if role == "admin" && c.User.Role != "owner" && (in.Role != nil || in.Active != nil || len(in.Permissions) > 0) {
+			return nil, Forbidden("Only the owner can change an admin")
+		}
+		if in.Role != nil && *in.Role == "admin" && c.User.Role != "owner" {
+			return nil, Forbidden("Only the owner can make someone an admin")
 		}
 		out, err := s.qjson(r.Context(), `update users set name=coalesce($3,name), role=coalesce($4,role), branch_id=coalesce($5::text::uuid,branch_id),
 			target_paise=coalesce($6,target_paise), active=coalesce($7,active), permissions=coalesce($8::text::jsonb, permissions)
@@ -518,6 +546,7 @@ func (s *Server) applyOp(ctx context.Context, c *Ctx, op SyncOp) (map[string]any
 	if op.Data == nil {
 		op.Data = map[string]any{}
 	}
+	stripInternal(op.Data)
 	switch op.Action {
 	case "create":
 		// A client-made id lets the phone link records created offline (e.g. a task for a new contact).
@@ -704,4 +733,27 @@ func parseVCF(data string) []map[string]any {
 		}
 	}
 	return out
+}
+
+func checkPermissions(p map[string]bool) error {
+	for k := range p {
+		switch k {
+		case auth.ActSettings, auth.ActStaff, auth.ActDelete, auth.ActViewAll, auth.ActReports, auth.ActExport:
+		default:
+			return BadRequest("Unknown permission " + k)
+		}
+	}
+	return nil
+}
+
+func (s *Server) checkBranch(ctx context.Context, c *Ctx, id *string) error {
+	if id == nil || *id == "" {
+		return nil
+	}
+	var ok bool
+	s.DB.QueryRow(ctx, `select exists(select 1 from branches where id::text=$1 and tenant_id=$2 and deleted_at is null)`, *id, c.TID()).Scan(&ok)
+	if !ok {
+		return BadRequest("Branch not found")
+	}
+	return nil
 }

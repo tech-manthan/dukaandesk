@@ -11,6 +11,7 @@ const clientDir = resolve(here, 'dist/client')
 const { default: handler } = await import('./dist/server/server.js')
 
 const PORT = Number(process.env.PORT || 3000)
+const API_ORIGIN = (() => { try { return new URL(process.env.VITE_API_URL || 'http://localhost:8080').origin } catch { return 'http://localhost:8080' } })()
 const HOST = process.env.HOST || '0.0.0.0'
 const TYPES = {
   '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png',
@@ -21,13 +22,22 @@ const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=(self)',
+  ...(process.env.HTTPS === '1' ? { 'Strict-Transport-Security': 'max-age=31536000; includeSubDomains' } : {}),
 }
 
 /** Page-level headers: only the lead-form embed may be framed by other sites; the portal link is a
  *  secret, so it is never cached or sent on as a referrer. */
 function pageHeaders(pathname) {
   const embed = /^\/f\/[^/]+\/embed\/?$/.test(pathname)
-  const h = { 'Content-Security-Policy': `frame-ancestors ${embed ? '*' : "'none'"}; object-src 'none'; base-uri 'self'` }
+  // Inline scripts are allowed because the SSR page carries its hydration data inline;
+  // everything else is locked to this site and the API.
+  const csp = [
+    "default-src 'self'", "script-src 'self' 'unsafe-inline'", `connect-src 'self' ${API_ORIGIN}`,
+    "img-src 'self' data: blob:", "style-src 'self' 'unsafe-inline'", "font-src 'self' data:",
+    "frame-src 'self' blob:", "object-src 'none'", "base-uri 'self'", `form-action 'self' ${API_ORIGIN}`,
+    `frame-ancestors ${embed ? '*' : "'none'"}`,
+  ].join('; ')
+  const h = { 'Content-Security-Policy': csp }
   if (!embed) h['X-Frame-Options'] = 'DENY'
   if (pathname.startsWith('/portal/')) { h['Referrer-Policy'] = 'no-referrer'; h['Cache-Control'] = 'no-store' }
   return h

@@ -43,14 +43,22 @@ type SignupReq struct {
 }
 
 func (s *Server) token(u *User, tid, imp string) (string, error) {
-	return auth.Sign(s.Cfg.JWTSecret, auth.Claims{UserID: u.ID, TenantID: tid, Role: u.Role, ImpersonatedBy: imp}, 30*24*time.Hour)
+	var ver int
+	s.DB.QueryRow(context.Background(), `select token_version from users where id=$1`, u.ID).Scan(&ver)
+	return auth.Sign(s.Cfg.JWTSecret, auth.Claims{UserID: u.ID, TenantID: tid, Role: u.Role, ImpersonatedBy: imp, Ver: ver}, 30*24*time.Hour)
 }
 
 // Signup creates a business on a 14-day Pro trial with an owner, then applies its industry template.
 func (s *Server) Signup(ctx context.Context, in SignupReq) (map[string]any, error) {
 	in.Email = strings.ToLower(strings.TrimSpace(in.Email))
-	if in.Business == "" || in.Name == "" || in.Email == "" || len(in.Password) < 8 {
+	if in.Business == "" || in.Name == "" || in.Email == "" {
 		return nil, BadRequest("Business name, your name, email and a password of 8+ characters are needed")
+	}
+	if msg := weakPassword(in.Password); msg != "" {
+		return nil, BadRequest(msg)
+	}
+	if len(in.Business) > 120 || len(in.Name) > 120 || len(in.Email) > 200 || !strings.Contains(in.Email, "@") {
+		return nil, BadRequest("Check the business name, your name and email")
 	}
 	if in.GSTIN != "" {
 		in.GSTIN = strings.ToUpper(strings.TrimSpace(in.GSTIN))
@@ -165,6 +173,9 @@ func (s *Server) mountAuth(rt *router) {
 		if err := readJSON(r, &in); err != nil {
 			return nil, err
 		}
+		if err := s.limited(r, "auth-signup"); err != nil {
+			return nil, err
+		}
 		in.Plan = "" // plan is chosen later in billing, signups always start on trial
 		return s.Signup(r.Context(), in)
 	}, public, body(SignupReq{}))
@@ -174,12 +185,26 @@ func (s *Server) mountAuth(rt *router) {
 		if err := readJSON(r, &in); err != nil {
 			return nil, err
 		}
+		if err := s.limited(r, "auth-login"); err != nil {
+			return nil, err
+		}
+		email := strings.ToLower(strings.TrimSpace(in.Email))
 		var hash string
 		var ub []byte
-		err := s.DB.QueryRow(r.Context(), `select password_hash, to_jsonb(u) - 'password_hash' from users u where email=$1 and active`, strings.ToLower(strings.TrimSpace(in.Email))).Scan(&hash, &ub)
-		if err != nil || !auth.CheckPassword(hash, in.Password) {
+		var locked bool
+		err := s.DB.QueryRow(r.Context(), `select password_hash, to_jsonb(u) - 'password_hash' - 'failed_logins' - 'locked_until' - 'token_version', coalesce(locked_until > now(), false) from users u where email=$1 and active`, email).Scan(&hash, &ub, &locked)
+		if err != nil {
+			auth.CheckPassword(dummyHash, in.Password) // same work as a real check, so timing doesn't reveal which emails exist
 			return nil, Err(401, "bad_login", "Email or password is wrong")
 		}
+		if locked {
+			return nil, Err(429, "locked", "Too many wrong passwords. Try again in 15 minutes.")
+		}
+		if !auth.CheckPassword(hash, in.Password) {
+			s.DB.Exec(r.Context(), `update users set failed_logins=failed_logins+1, locked_until=case when failed_logins+1 >= 5 then now()+interval '15 minutes' else locked_until end where email=$1`, email)
+			return nil, Err(401, "bad_login", "Email or password is wrong")
+		}
+		s.DB.Exec(r.Context(), `update users set failed_logins=0, locked_until=null where email=$1`, email)
 		u := &User{}
 		json.Unmarshal(ub, u)
 		tid := ""
@@ -195,7 +220,7 @@ func (s *Server) mountAuth(rt *router) {
 		if tid != "" {
 			t = &Tenant{ID: tid}
 		}
-		s.Audit(r.Context(), &Ctx{User: u, Tenant: t, IP: clientIP(r)}, "user.login", "user", u.ID, nil)
+		s.Audit(r.Context(), &Ctx{User: u, Tenant: t, IP: s.clientIP(r)}, "user.login", "user", u.ID, nil)
 		return withStatus(200, map[string]any{"token": tok, "user": u}), nil
 	}, public, body(map[string]string{"email": "", "password": ""}))
 
@@ -219,17 +244,31 @@ func (s *Server) mountAuth(rt *router) {
 			return nil, err
 		}
 		c := C(r)
+		if err := s.limited(r, "auth-password"); err != nil {
+			return nil, err
+		}
+		if c.ImpersonatedBy != "" {
+			return nil, Forbidden("Support sessions can't change the owner's password")
+		}
 		var hash string
 		s.DB.QueryRow(r.Context(), `select password_hash from users where id=$1`, c.UID()).Scan(&hash)
 		if !auth.CheckPassword(hash, in.Current) {
 			return nil, BadRequest("Current password is wrong")
 		}
-		if len(in.New) < 8 {
-			return nil, BadRequest("New password needs 8+ characters")
+		if msg := weakPassword(in.New); msg != "" {
+			return nil, BadRequest(msg)
 		}
 		h, _ := auth.HashPassword(in.New)
-		s.DB.Exec(r.Context(), `update users set password_hash=$2 where id=$1`, c.UID(), h)
+		s.DB.Exec(r.Context(), `update users set password_hash=$2, token_version=token_version+1 where id=$1`, c.UID(), h)
 		s.Audit(r.Context(), c, "user.password_changed", "user", c.UID(), nil)
+		// Other devices are signed out; this one gets a fresh token.
+		tok, err := s.token(c.User, c.TID(), "")
+		return withStatus(200, map[string]any{"ok": true, "token": tok}), err
+	})
+	rt.handle("POST", "/auth/logout-all", "", "Sign out on every device", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		c := C(r)
+		s.DB.Exec(r.Context(), `update users set token_version=token_version+1 where id=$1`, c.UID())
+		s.Audit(r.Context(), c, "user.logout_all", "user", c.UID(), nil)
 		return withStatus(200, map[string]bool{"ok": true}), nil
 	})
 
@@ -359,4 +398,23 @@ func offDependents(key string, enabled bool, fl map[string]bool) []string {
 		}
 	}
 	return out
+}
+
+var dummyHash, _ = auth.HashPassword("dukaandesk-timing-equaliser")
+
+var commonPasswords = map[string]bool{"12345678": true, "123456789": true, "1234567890": true, "password": true, "password1": true, "password123": true,
+	"qwerty123": true, "11111111": true, "00000000": true, "iloveyou": true, "abcd1234": true, "admin123": true, "admin1234": true, "india123": true, "welcome1": true, "12341234": true}
+
+// weakPassword returns why a password is not allowed, or "".
+func weakPassword(pw string) string {
+	if len(pw) < 8 {
+		return "Password needs 8+ characters"
+	}
+	if len(pw) > 72 {
+		return "Password can be at most 72 characters"
+	}
+	if commonPasswords[strings.ToLower(pw)] {
+		return "That password is too common. Pick another one."
+	}
+	return ""
 }

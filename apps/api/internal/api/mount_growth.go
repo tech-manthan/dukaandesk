@@ -257,7 +257,16 @@ func writeCSV(w http.ResponseWriter, name string, header []string, rows [][]stri
 	w.Write([]byte("\xEF\xBB\xBF")) // BOM so Excel reads Hindi names
 	cw := csv.NewWriter(w)
 	cw.Write(header)
-	cw.WriteAll(rows)
+	for _, row := range rows {
+		for i, v := range row {
+			// Stop spreadsheet formula injection: a cell that starts like a formula is made plain text.
+			if v != "" && strings.ContainsRune("=+-@\t\r", rune(v[0])) {
+				row[i] = "'" + v
+			}
+		}
+		cw.Write(row)
+	}
+	cw.Flush()
 }
 
 // ---- backups ----
@@ -540,8 +549,11 @@ func (s *Server) mountGrowth(rt *router) {
 			return nil, BadRequest("File is over 8 MB")
 		}
 		ext := strings.ToLower(path.Ext(in.Name))
-		if !slices.Contains([]string{".jpg", ".jpeg", ".png", ".webp", ".m4a", ".mp3", ".ogg", ".wav", ".pdf", ".aac"}, ext) {
+		if _, ok := fileTypes[ext]; !ok {
 			return nil, BadRequest("Only photos, audio and PDF files")
+		}
+		if !contentMatches(ext, data) {
+			return nil, BadRequest("The file doesn't match its type")
 		}
 		key := path.Join("files", C(r).TID(), adapters.RandToken(12)+ext)
 		loc, err := s.Ad.Storage.Put(r.Context(), key, data)
@@ -557,9 +569,47 @@ func (s *Server) mountGrowth(rt *router) {
 		if err != nil {
 			return nil, NotFound()
 		}
-		ct := http.DetectContentType(data)
+		ct, ok := fileTypes[strings.ToLower(path.Ext(name))]
+		if !ok {
+			return nil, NotFound()
+		}
 		w.Header().Set("Content-Type", ct)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+		if !strings.HasPrefix(ct, "image/") {
+			w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+		}
 		io.Copy(w, bytes.NewReader(data))
 		return nil, nil
 	})
+}
+
+var fileTypes = map[string]string{".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp",
+	".m4a": "audio/mp4", ".aac": "audio/aac", ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".wav": "audio/wav", ".pdf": "application/pdf"}
+
+// contentMatches checks the first bytes so a page can't be uploaded as a "photo".
+func contentMatches(ext string, b []byte) bool {
+	has := func(off int, sig string) bool { return len(b) >= off+len(sig) && string(b[off:off+len(sig)]) == sig }
+	switch ext {
+	case ".jpg", ".jpeg":
+		return has(0, "\xff\xd8\xff")
+	case ".png":
+		return has(0, "\x89PNG")
+	case ".webp":
+		return has(0, "RIFF") && has(8, "WEBP")
+	case ".pdf":
+		return has(0, "%PDF-")
+	case ".wav":
+		return has(0, "RIFF") && has(8, "WAVE")
+	case ".ogg":
+		return has(0, "OggS")
+	case ".m4a":
+		return has(4, "ftyp")
+	case ".mp3":
+		return has(0, "ID3") || (len(b) > 1 && b[0] == 0xff && b[1]&0xe0 == 0xe0)
+	case ".aac":
+		return len(b) > 1 && b[0] == 0xff && b[1]&0xf0 == 0xf0
+	}
+	return false
 }

@@ -502,6 +502,12 @@ func (s *Server) sendToAudience(ctx context.Context, c *Ctx, channel, body strin
 
 func dateRange(from, to string) (string, string) {
 	now := time.Now().In(ist())
+	if _, err := time.Parse("2006-01-02", to); err != nil {
+		to = ""
+	}
+	if _, err := time.Parse("2006-01-02", from); err != nil {
+		from = ""
+	}
 	if to == "" {
 		to = now.Format("2006-01-02")
 	}

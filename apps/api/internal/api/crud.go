@@ -196,6 +196,9 @@ func (s *Server) listResource(ctx context.Context, c *Ctx, res *Resource, q map[
 		limit = 100
 	}
 	offset, _ := strconv.Atoi(first(q["offset"]))
+	if offset < 0 {
+		offset = 0
+	}
 	order := res.Order
 	if order == "" {
 		order = "t.created_at desc"

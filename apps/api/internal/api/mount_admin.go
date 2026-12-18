@@ -210,7 +210,9 @@ func (s *Server) mountAdmin(rt *router) {
 		if err := s.DB.QueryRow(r.Context(), `select id, role from users where tenant_id::text=$1 and role='owner' and active order by created_at limit 1`, id).Scan(&u.ID, &u.Role); err != nil {
 			return nil, BadRequest("This business has no active owner")
 		}
-		tok, err := auth.Sign(s.Cfg.JWTSecret, auth.Claims{UserID: u.ID, TenantID: id, Role: u.Role, ImpersonatedBy: c.UID()}, 3600e9)
+		var ver int
+		s.DB.QueryRow(r.Context(), `select token_version from users where id=$1`, u.ID).Scan(&ver)
+		tok, err := auth.Sign(s.Cfg.JWTSecret, auth.Claims{UserID: u.ID, TenantID: id, Role: u.Role, ImpersonatedBy: c.UID(), Ver: ver}, 3600e9)
 		if err != nil {
 			return nil, err
 		}
