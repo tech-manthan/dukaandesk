@@ -5,3 +5,15 @@ dist
 coverage
 apps/desktop/src-tauri/target
 apps/mobile/.expo
+apps/web/dist
+apps/web/dist-spa
+apps/web/.output
+apps/web/.tanstack
+apps/mobile/build
+apps/mobile/.dart_tool
+apps/mobile/.flutter-plugins
+apps/mobile/.flutter-plugins-dependencies
+apps/mobile/ios/Pods
+apps/mobile/android/.gradle
+data/
+apps/api/data/

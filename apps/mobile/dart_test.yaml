@@ -1,0 +1,3 @@
+tags:
+  integration:
+    skip: "Needs the local API; run with: flutter test --tags integration --run-skipped"

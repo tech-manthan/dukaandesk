@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- DukaanDesk launch screen: teal with the splash artwork (brand/06-splash/mobile). -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/dd_teal" />
+    <item>
+        <bitmap android:gravity="center" android:src="@drawable/splash_full" />
+    </item>
+</layer-list>

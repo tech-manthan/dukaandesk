@@ -1,0 +1,53 @@
+@import "tailwindcss";
+@config "../../../brand/03-brand-kit/tokens/tailwind-preset.js";
+@import "./brand-tokens.css";
+@import "@fontsource/mukta/400.css";
+@import "@fontsource/mukta/500.css";
+@import "@fontsource/mukta/600.css";
+@import "@fontsource/mukta/700.css";
+@import "@fontsource/baloo-2/600.css";
+@import "@fontsource/baloo-2/700.css";
+@import "@fontsource/noto-sans-devanagari/devanagari-400.css";
+@import "@fontsource/noto-sans-devanagari/devanagari-600.css";
+
+@theme {
+  --color-line: #E5E9E8;
+  --color-ground: #F6F8F7;
+  --color-ink2: #4C5C59;
+  --color-muted: #657270;
+  --color-wa: #128C5E;
+  --color-nav: #12201E;
+  --color-navsel: #0B433F;
+  --color-ok: #0E7A3F;
+  --color-okbg: #E6F6EC;
+  --color-bad: #C62828;
+  --color-badbg: #FDECEA;
+  --color-warn: #8F5009;
+  --color-warnbg: #FFF7E6;
+}
+
+html, body { margin: 0; background: #F6F8F7; color: #121C1B; font-family: Mukta, 'Noto Sans Devanagari', system-ui, sans-serif; font-size: 14px; }
+h1, h2, h3, .font-display { font-family: 'Baloo 2', Mukta, 'Noto Sans Devanagari', sans-serif; }
+a { color: #0B6E69; }
+a:hover { color: #0A5753; }
+:focus-visible { outline: 2px solid #F5A524; outline-offset: 2px; }
+input, select, textarea, button { font-family: inherit; }
+
+.t { border-collapse: separate; border-spacing: 0; width: 100%; color: #121C1B; }
+.t th { background: #F8F9F9; color: #4C5C59; font-weight: 600; font-size: 12px; padding: 10px 12px; border-bottom: 1px solid #E5E9E8; white-space: nowrap; text-align: left; }
+.t td { padding: 10px 12px; border-bottom: 1px solid #E5E9E8; vertical-align: middle; }
+.t tbody tr:last-child td { border-bottom: none; }
+.t tbody tr.clickable:hover td { background: #F3F8F7; cursor: pointer; }
+.t .n { text-align: right; font-variant-numeric: tabular-nums; }
+.money { font-variant-numeric: tabular-nums; }
+
+@media print {
+  .no-print { display: none !important; }
+}
+
+/* Printing an invoice from the browser: only the sandboxed document frame is printed. */
+@media print {
+  body.printing-doc * { visibility: hidden !important; }
+  body.printing-doc .doc-frame { visibility: visible !important; position: fixed; inset: 0; width: 100%; height: 100%; border: 0; }
+  @page { size: A4; margin: 0; }
+}

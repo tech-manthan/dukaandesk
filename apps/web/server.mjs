@@ -1,0 +1,84 @@
+// Small Node HTTP server for the TanStack Start SSR build (`pnpm build` then `pnpm start`).
+// Serves dist/client as static files and hands everything else to the Start fetch handler.
+import http from 'node:http'
+import { createReadStream, statSync } from 'node:fs'
+import { extname, join, normalize, resolve, sep } from 'node:path'
+import { Readable } from 'node:stream'
+import { fileURLToPath } from 'node:url'
+
+const here = fileURLToPath(new URL('.', import.meta.url))
+const clientDir = resolve(here, 'dist/client')
+const { default: handler } = await import('./dist/server/server.js')
+
+const PORT = Number(process.env.PORT || 3000)
+const HOST = process.env.HOST || '0.0.0.0'
+const TYPES = {
+  '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png',
+  '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json', '.json': 'application/json', '.woff2': 'font/woff2',
+  '.woff': 'font/woff', '.html': 'text/html; charset=utf-8', '.txt': 'text/plain; charset=utf-8',
+}
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=(self)',
+}
+
+/** Page-level headers: only the lead-form embed may be framed by other sites; the portal link is a
+ *  secret, so it is never cached or sent on as a referrer. */
+function pageHeaders(pathname) {
+  const embed = /^\/f\/[^/]+\/embed\/?$/.test(pathname)
+  const h = { 'Content-Security-Policy': `frame-ancestors ${embed ? '*' : "'none'"}; object-src 'none'; base-uri 'self'` }
+  if (!embed) h['X-Frame-Options'] = 'DENY'
+  if (pathname.startsWith('/portal/')) { h['Referrer-Policy'] = 'no-referrer'; h['Cache-Control'] = 'no-store' }
+  return h
+}
+
+function staticFile(pathname) {
+  let rel
+  try { rel = decodeURIComponent(pathname) } catch { return null }
+  const file = normalize(join(clientDir, rel))
+  if (!file.startsWith(clientDir + sep)) return null // no path traversal
+  try {
+    const st = statSync(file)
+    return st.isFile() ? { file, size: st.size } : null
+  } catch { return null }
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`)
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      const hit = url.pathname !== '/' && staticFile(url.pathname)
+      if (hit) {
+        const immutable = url.pathname.startsWith('/assets/')
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          'Content-Type': TYPES[extname(hit.file)] || 'application/octet-stream',
+          'Content-Length': hit.size,
+          'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'public, max-age=3600',
+        })
+        if (req.method === 'HEAD') return res.end()
+        return createReadStream(hit.file).pipe(res)
+      }
+    }
+    const headers = new Headers()
+    for (const [k, v] of Object.entries(req.headers)) {
+      if (Array.isArray(v)) v.forEach((x) => headers.append(k, x))
+      else if (v != null) headers.set(k, v)
+    }
+    const hasBody = req.method !== 'GET' && req.method !== 'HEAD'
+    const request = new Request(url, { method: req.method, headers, body: hasBody ? Readable.toWeb(req) : undefined, duplex: 'half' })
+    const response = await handler.fetch(request)
+    const out = { ...SECURITY_HEADERS }
+    response.headers.forEach((v, k) => { out[k] = v })
+    Object.assign(out, pageHeaders(url.pathname))
+    res.writeHead(response.status, out)
+    if (!response.body || req.method === 'HEAD') return res.end()
+    Readable.fromWeb(response.body).pipe(res)
+  } catch (err) {
+    console.error('request failed', err && err.message)
+    if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'text/plain' })
+    res.end('Something went wrong')
+  }
+})
+server.listen(PORT, HOST, () => console.log(`DukaanDesk web on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`))

@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Feature-flag map</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Mukta:wght@400;500;600;700&amp;family=Baloo+2:wght@500;600;700;800&amp;family=Noto+Sans+Devanagari:wght@400;500;600;700&amp;display=swap">
+<style>
+body{margin:0;background:#F6F8F7}
+a{color:#0B6E69}a:hover{color:#0A5753}
+.t{border-collapse:separate;border-spacing:0;overflow:clip;width:100%;color:#121C1B}
+.t th{background:#F8F9F9;color:#4C5C59;font-weight:600;font-size:12px;padding:10px 12px;border-bottom:1px solid #E5E9E8;white-space:nowrap}
+.t td{padding:10px 12px;border-bottom:1px solid #E5E9E8;vertical-align:middle}
+.t tbody th{padding:10px 12px;border-bottom:1px solid #E5E9E8;font-weight:600;background:#FFFFFF;color:#121C1B;font-size:13px}
+.t tbody tr:last-child td,.t tbody tr:last-child th{border-bottom:none}
+.t tfoot td{border-top:1px solid #E5E9E8;background:#F8F9F9}
+</style>
+</helmet>
+<div style="min-height: 1900px; background: #F6F8F7; font-family: Mukta, 'Noto Sans Devanagari', system-ui, sans-serif; color: #121C1B; padding: 48px 64px; box-sizing: border-box; display: flex; flex-direction: column; gap: 22px">
+<div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 16px">
+<div style="max-width: 760px"><h1 style="margin: 0; font-family: 'Baloo 2', Mukta, 'Noto Sans Devanagari', sans-serif; font-size: 40px; font-weight: 600; letter-spacing: -0.6px">Feature-flag map</h1>
+<p style="margin: 6px 0 0; color: #4C5C59; font-size: 16px; line-height: 24px">All 30 modules and how each one shows or hides for a business. Press Play, then pick a plan or switch single flags, and watch the menu on the right change.</p></div>
+<div role="group" aria-label="Plan presets" style="display: flex; gap: 8px; flex-wrap: wrap"><sc-for list="{{presets}}" as="p" hint-placeholder-count="3"><button type="button" aria-pressed="{{p.pressed}}" onClick="{{p.pick}}" style="{{p.style}}">{{p.label}}</button></sc-for></div></div>
+<div style="display: flex; flex-wrap: wrap; gap: 12px"><div style="flex: 1 1 200px; background: #FFFFFF; border: 1px solid #E5E9E8; border-radius: 12px; padding: 14px; display: flex; gap: 10px"><span style="width: 28px; height: 28px; border-radius: 99px; background: #F5A524; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; flex-shrink: 0">1</span><div><div style="font-weight: 700; font-size: 14px">Plan</div><div style="font-size: 13px; color: #657270; line-height: 19px">Starter, Growth or Pro turns a set of flags on.</div></div></div><div style="flex: 1 1 200px; background: #FFFFFF; border: 1px solid #E5E9E8; border-radius: 12px; padding: 14px; display: flex; gap: 10px"><span style="width: 28px; height: 28px; border-radius: 99px; background: #F5A524; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; flex-shrink: 0">2</span><div><div style="font-weight: 700; font-size: 14px">Add-ons</div><div style="font-size: 13px; color: #657270; line-height: 19px">A business can buy single features on top of its plan.</div></div></div><div style="flex: 1 1 200px; background: #FFFFFF; border: 1px solid #E5E9E8; border-radius: 12px; padding: 14px; display: flex; gap: 10px"><span style="width: 28px; height: 28px; border-radius: 99px; background: #F5A524; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; flex-shrink: 0">3</span><div><div style="font-weight: 700; font-size: 14px">Override</div><div style="font-size: 13px; color: #657270; line-height: 19px">You can turn any flag on or off for one business, for trials or support.</div></div></div><div style="flex: 1 1 200px; background: #FFFFFF; border: 1px solid #E5E9E8; border-radius: 12px; padding: 14px; display: flex; gap: 10px"><span style="width: 28px; height: 28px; border-radius: 99px; background: #F5A524; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; flex-shrink: 0">4</span><div><div style="font-weight: 700; font-size: 14px">Kill switch</div><div style="font-size: 13px; color: #657270; line-height: 19px">Turn a feature off for everyone at once if it breaks.</div></div></div></div>
+<div style="display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start">
+<section style="flex: 999 1 640px; min-width: 0; background: #FFFFFF; border: 1px solid #E5E9E8; border-radius: 12px; overflow: hidden">
+<div style="display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: #F8F9F9; border-bottom: 1px solid #E5E9E8; font-size: 12px; font-weight: 700; color: #4C5C59">
+<span style="width: 40px">Flag</span><span style="flex: 1">Feature</span><span style="width: 80px">Area</span><span style="width: 160px">Where it shows</span><span style="width: 70px">Plan</span><span style="width: 64px">State</span><span style="width: 40px">Switch</span></div>
+<sc-for list="{{mods}}" as="m" hint-placeholder-count="30"><div style="{{m.rowStyle}}">
+<span style="width: 40px; font-family: 'Baloo 2', Mukta, 'Noto Sans Devanagari', sans-serif; font-weight: 700; font-size: 13px">{{m.n}}</span>
+<span style="flex: 1; font-weight: 600; font-size: 14px; min-width: 0">{{m.name}}</span>
+<span style="width: 80px; font-size: 13px; color: #4C5C59">{{m.group}}</span>
+<span style="width: 160px; font-size: 12px; color: #657270">{{m.where}}</span>
+<span style="width: 70px"><span style="{{m.planStyle}}">{{m.plan}}</span></span>
+<span style="{{m.stateStyle}}">{{m.state}}</span>
+<button type="button" role="switch" aria-checked="{{m.checked}}" aria-label="{{m.label}}" onClick="{{m.flip}}" style="{{m.trackStyle}}"><span aria-hidden="true" style="{{m.knobStyle}}"></span></button>
+</div></sc-for></section>
+<div style="flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 16px">
+<section style="background: #12201E; border-radius: 12px; padding: 16px; color: #FFFFFF; display: flex; flex-direction: column; gap: 4px">
+<div style="font-size: 12px; color: #A2B4B1; font-weight: 600">Live preview · the menu one business sees</div>
+<div style="font-family: 'Baloo 2', Mukta, 'Noto Sans Devanagari', sans-serif; font-size: 18px; font-weight: 600; margin-bottom: 4px">{{presetName}}</div>
+<div style="font-size: 13px; color: #F5A524; font-weight: 600; margin-bottom: 6px">{{countText}}</div>
+<div style="display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px; background: #0B433F; font-size: 14px; font-weight: 600"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink: 0"><path d="M3 10.5 12 3l9 7.5V21h-6v-6H9v6H3z"/></svg>Dashboard</div>
+<sc-for list="{{nav}}" as="g" hint-placeholder-count="5"><div style="font-size: 11px; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase; color: #96A9A5; padding: 12px 10px 4px">{{g.group}}</div>
+<sc-for list="{{g.items}}" as="it" hint-placeholder-count="3"><div style="padding: 6px 10px; font-size: 14px; color: #CEDBD8">{{it.label}}</div></sc-for></sc-for>
+</section>
+<section style="background: #FFFFFF; border: 1px solid #E5E9E8; border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 6px">
+<h2 style="margin: 0; font-family: 'Baloo 2', Mukta, 'Noto Sans Devanagari', sans-serif; font-size: 16px; font-weight: 600">What happens when a flag is off</h2>
+<p style="margin: 0; font-size: 13px; color: #4C5C59; line-height: 19px">{{hiddenText}}</p>
+<ul style="list-style: none; margin: 0; padding: 0; font-size: 13px; line-height: 19px"><li style="display: flex; gap: 10px; padding: 8px 0; border-bottom: 1px solid #E5E9E8"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0E7A3F" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink: 0"><path d="m5 12 5 5L20 7"/></svg><div><span style="font-weight: 600">Menu and tabs.</span> <span style="color: #4C5C59">The item leaves the desktop and web menu and the mobile tab bar.</span></div></li><li style="display: flex; gap: 10px; padding: 8px 0; border-bottom: 1px solid #E5E9E8"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0E7A3F" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink: 0"><path d="m5 12 5 5L20 7"/></svg><div><span style="font-weight: 600">Screens and links.</span> <span style="color: #4C5C59">Buttons that open it, like Send on WhatsApp, are hidden too.</span></div></li><li style="display: flex; gap: 10px; padding: 8px 0; border-bottom: 1px solid #E5E9E8"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0E7A3F" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink: 0"><path d="m5 12 5 5L20 7"/></svg><div><span style="font-weight: 600">Server.</span> <span style="color: #4C5C59">Its API answers that the feature is off, so no app can reach it.</span></div></li><li style="display: flex; gap: 10px; padding: 8px 0; border-bottom: 1px solid #E5E9E8"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0E7A3F" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink: 0"><path d="m5 12 5 5L20 7"/></svg><div><span style="font-weight: 600">Jobs.</span> <span style="color: #4C5C59">Its reminders, campaigns and automations pause.</span></div></li><li style="display: flex; gap: 10px; padding: 8px 0; border-bottom: 1px solid #E5E9E8"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0E7A3F" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink: 0"><path d="m5 12 5 5L20 7"/></svg><div><span style="font-weight: 600">Reports.</span> <span style="color: #4C5C59">Its widgets leave the dashboard.</span></div></li><li style="display: flex; gap: 10px; padding: 8px 0; border-bottom: 1px solid #E5E9E8"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0E7A3F" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink: 0"><path d="m5 12 5 5L20 7"/></svg><div><span style="font-weight: 600">Data.</span> <span style="color: #4C5C59">Nothing is deleted. Turn it back on and everything returns.</span></div></li></ul>
+<p style="margin: 4px 0 0; font-size: 12px; color: #657270; line-height: 18px">The apps read the flags at sign-in and keep a copy, so the mobile app knows what to show while offline.</p></section>
+</div></div></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1900}}'>
+
+const MODS = [{"n": 1, "name": "Contacts", "group": "Sell", "plan": "Starter", "where": "Desktop · Web · Mobile", "nav": "Contacts"}, {"n": 2, "name": "Leads pipeline", "group": "Sell", "plan": "Starter", "where": "Desktop · Web · Mobile", "nav": "Pipeline"}, {"n": 3, "name": "Follow-ups and reminders", "group": "Sell", "plan": "Starter", "where": "Desktop · Web · Mobile", "nav": "Follow-ups"}, {"n": 4, "name": "WhatsApp inbox", "group": "Sell", "plan": "Starter", "where": "Desktop · Web · Mobile", "nav": "WhatsApp"}, {"n": 5, "name": "Quotes and GST invoices", "group": "Money", "plan": "Starter", "where": "Desktop · Web · Mobile", "nav": "Quotes & invoices"}, {"n": 6, "name": "Payments and dues reminders", "group": "Money", "plan": "Starter", "where": "Desktop · Web · Mobile", "nav": "Payments & dues"}, {"n": 7, "name": "Products and services", "group": "Business", "plan": "Growth", "where": "Desktop · Web · Mobile", "nav": "Products & stock"}, {"n": 8, "name": "Staff and roles", "group": "Business", "plan": "Growth", "where": "Desktop · Web · Mobile", "nav": "Staff & roles"}, {"n": 9, "name": "Field visits", "group": "Sell", "plan": "Pro", "where": "Mobile · Desktop", "nav": "Field visits"}, {"n": 10, "name": "Calls", "group": "Sell", "plan": "Growth", "where": "Desktop · Web · Mobile", "nav": "Calls"}, {"n": 11, "name": "Campaigns", "group": "Grow", "plan": "Growth", "where": "Desktop · Web · Mobile", "nav": "Campaigns"}, {"n": 12, "name": "Reports", "group": "Business", "plan": "Starter", "where": "Desktop · Web · Mobile", "nav": "Reports"}, {"n": 13, "name": "Languages and offline", "group": "Business", "plan": "Starter", "where": "All apps", "nav": ""}, {"n": 14, "name": "Integrations", "group": "Business", "plan": "Pro", "where": "Desktop · Web · Mobile", "nav": "Integrations"}, {"n": 15, "name": "AI assistant", "group": "Sell", "plan": "Growth", "where": "Desktop · Web · Mobile", "nav": ""}, {"n": 16, "name": "Lead scoring", "group": "Sell", "plan": "Growth", "where": "Desktop · Web · Mobile", "nav": ""}, {"n": 17, "name": "Voice notes to CRM", "group": "Sell", "plan": "Pro", "where": "Mobile", "nav": ""}, {"n": 18, "name": "Business card scanner", "group": "Sell", "plan": "Pro", "where": "Mobile · Desktop", "nav": ""}, {"n": 19, "name": "Customer portal", "group": "Money", "plan": "Pro", "where": "Web (customer)", "nav": "Customer portal"}, {"n": 20, "name": "Appointments", "group": "Sell", "plan": "Growth", "where": "Web · Desktop", "nav": "Appointments"}, {"n": 21, "name": "Support tickets", "group": "Service", "plan": "Pro", "where": "Desktop · Web · Mobile", "nav": "Tickets"}, {"n": 22, "name": "AMC and renewals", "group": "Service", "plan": "Pro", "where": "Desktop · Web · Mobile", "nav": "AMC & renewals"}, {"n": 23, "name": "Expenses and cash book", "group": "Money", "plan": "Growth", "where": "Desktop · Web · Mobile", "nav": "Cash book"}, {"n": 24, "name": "Khata ledger", "group": "Money", "plan": "Growth", "where": "Desktop · Web · Mobile", "nav": "Khata"}, {"n": 25, "name": "Loyalty and referrals", "group": "Grow", "plan": "Pro", "where": "Desktop · Web · Mobile", "nav": "Loyalty"}, {"n": 26, "name": "Industry templates", "group": "Business", "plan": "Growth", "where": "Sign-up", "nav": ""}, {"n": 27, "name": "Automations", "group": "Grow", "plan": "Pro", "where": "Desktop · Web · Mobile", "nav": "Automations"}, {"n": 28, "name": "Multi-branch", "group": "Business", "plan": "Pro", "where": "Desktop · Web · Mobile", "nav": "Branches"}, {"n": 29, "name": "Data safety", "group": "Business", "plan": "Starter", "where": "Desktop · Web · Mobile", "nav": ""}, {"n": 30, "name": "Super-admin panel", "group": "Platform", "plan": "Platform", "where": "Super-admin", "nav": ""}];
+const PRESETS = {
+  Starter: [1,2,3,4,5,6,12,13,29,30],
+  Growth: [1,2,3,4,5,6,7,8,10,11,12,13,15,16,20,23,24,26,29,30],
+  Pro: MODS.map(function (m) { return m.n; })
+};
+const GROUPS = ['Sell','Money','Grow','Service','Business'];
+const PLAN_COL = { Starter: '#0B6E69', Growth: '#0E7A3F', Pro: '#AD3E72', Platform: '#4C5C59' };
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { on: PRESETS.Growth.slice(), preset: 'Growth' };
+  }
+  setPreset(p) { this.setState({ on: PRESETS[p].slice(), preset: p }); }
+  flip(n) {
+    if (n === 30) return;
+    const on = this.state.on.slice();
+    const i = on.indexOf(n);
+    if (i >= 0) on.splice(i, 1); else on.push(n);
+    this.setState({ on: on, preset: 'Custom' });
+  }
+  renderVals() {
+    const on = this.state.on;
+    const self = this;
+    const mods = MODS.map(function (m) {
+      const isOn = on.indexOf(m.n) >= 0;
+      return {
+        n: 'F' + m.n, name: m.name, group: m.group, plan: m.plan, where: m.where,
+        planStyle: 'font-size: 12px; font-weight: 700; color: ' + PLAN_COL[m.plan],
+        checked: isOn ? 'true' : 'false',
+        label: (isOn ? 'Turn off ' : 'Turn on ') + m.name,
+        state: m.n === 30 ? 'Always on' : (isOn ? 'On' : 'Off'),
+        stateStyle: 'font-size: 12px; font-weight: 700; width: 64px; color: ' + (isOn ? '#0E7A3F' : '#657270'),
+        rowStyle: 'display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-bottom: 1px solid #E5E9E8; background: ' + (isOn ? '#FFFFFF' : '#F8F9F9'),
+        trackStyle: 'width: 40px; height: 22px; border-radius: 999px; border: 0; position: relative; cursor: pointer; padding: 0; flex-shrink: 0; background: ' + (isOn ? '#0B6E69' : '#C9D1D0') + (m.n === 30 ? '; opacity: 0.5; cursor: not-allowed' : ''),
+        knobStyle: 'position: absolute; top: 2px; width: 18px; height: 18px; border-radius: 999px; background: #FFFFFF; left: ' + (isOn ? '20px' : '2px'),
+        flip: function () { self.flip(m.n); }
+      };
+    });
+    const nav = GROUPS.map(function (g) {
+      const items = MODS.filter(function (m) { return m.group === g && m.nav && on.indexOf(m.n) >= 0; })
+        .map(function (m) { return { label: m.nav }; });
+      return { group: g, items: items, has: items.length > 0 };
+    }).filter(function (g) { return g.has; });
+    const presets = ['Starter','Growth','Pro'].map(function (p) {
+      const act = self.state.preset === p;
+      return {
+        label: p + ' · ' + (PRESETS[p].length - 1) + ' features',
+        pressed: act ? 'true' : 'false',
+        style: 'padding: 8px 14px; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; font-family: Mukta, sans-serif; border: 1px solid ' + (act ? '#0B6E69' : '#D0D7D6') + '; background: ' + (act ? '#E8F5F3' : '#FFFFFF') + '; color: ' + (act ? '#0B6E69' : '#121C1B'),
+        pick: function () { self.setPreset(p); }
+      };
+    });
+    const hiddenCount = MODS.filter(function (m) { return on.indexOf(m.n) < 0; }).length;
+    return {
+      mods: mods, nav: nav, presets: presets,
+      countText: (on.length - 1) + ' of 29 business features on',
+      hiddenText: hiddenCount === 0 ? 'Nothing is hidden for this business.' : hiddenCount + ' features hidden: their menu items, screens, mobile tabs, reports widgets and reminders are gone for this business.',
+      presetName: self.state.preset === 'Custom' ? 'Custom mix' : self.state.preset + ' plan'
+    };
+  }
+}
+
+</script>
+</body>
+</html>

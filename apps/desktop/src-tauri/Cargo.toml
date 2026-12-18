@@ -1,0 +1,49 @@
+[package]
+name = "dukaandesk-desktop"
+version = "0.1.0"
+description = "DukaanDesk desktop app (Tauri 2 shell around the web app, offline cache, sync queue, invoice printing)"
+authors = ["DukaanDesk"]
+edition = "2021"
+rust-version = "1.77"
+publish = false
+
+[lib]
+name = "dukaandesk_desktop_lib"
+crate-type = ["rlib"]
+
+[[bin]]
+name = "dukaandesk-desktop"
+path = "src/main.rs"
+# Unit tests live in the library; skipping the binary lets `cargo test` run without the
+# web app having been built (generate_context! needs ../../web/dist-spa).
+test = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio = { version = "1", features = ["sync", "time", "macros", "rt-multi-thread"] }
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+thiserror = "2"
+url = "2"
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
+
+# Used only to run WebKitGTK's print dialog for invoices (same crate Tauri already uses).
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "3"
