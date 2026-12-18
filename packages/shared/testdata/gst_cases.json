@@ -1,0 +1,27 @@
+{
+  "gstin": [
+    {"gstin": "27AAPFU0939F1ZV", "valid": true},
+    {"gstin": "29AAGCB7383J1Z4", "valid": true},
+    {"gstin": "27AAPFU0939F1ZX", "valid": false},
+    {"gstin": "99AAPFU0939F1ZV", "valid": false},
+    {"gstin": "27AAPFU0939F1V", "valid": false}
+  ],
+  "compute": [
+    {"name": "intra-state 18%", "seller": "23", "pos": "23",
+     "items": [{"name": "LED TV 43in", "hsn": "8528", "qty": 2, "ratePaise": 2499900, "gstRate": 18}, {"name": "Wall mount", "hsn": "8302", "qty": 1, "ratePaise": 49900, "discountPct": 10, "gstRate": 18}],
+     "expect": {"taxablePaise": 5044710, "cgstPaise": 454024, "sgstPaise": 454024, "igstPaise": 0, "totalPaise": 5952800}},
+    {"name": "inter-state mixed", "seller": "23", "pos": "27",
+     "items": [{"name": "Service visit", "hsn": "998719", "qty": 1, "ratePaise": 50000, "gstRate": 18}, {"name": "Cable", "hsn": "8544", "qty": 3.5, "ratePaise": 12000, "gstRate": 12}],
+     "expect": {"taxablePaise": 92000, "cgstPaise": 0, "sgstPaise": 0, "igstPaise": 14040, "totalPaise": 106000}}
+  ],
+  "words": [
+    {"paise": 0, "words": "Rupees Zero Only"},
+    {"paise": 5952800, "words": "Rupees Fifty Nine Thousand Five Hundred Twenty Eight Only"},
+    {"paise": 1234567890, "words": "Rupees One Crore Twenty Three Lakh Forty Five Thousand Six Hundred Seventy Eight and Ninety Paise Only"}
+  ],
+  "inr": [
+    {"paise": 123456789, "text": "₹12,34,567.89"},
+    {"paise": 99900, "text": "₹999.00"},
+    {"paise": -150000, "text": "-₹1,500.00"}
+  ]
+}

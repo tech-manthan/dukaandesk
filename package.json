@@ -1,0 +1,25 @@
+{
+  "name": "mini-crm",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Feature-flag based mini CRM for Indian small businesses: API, web, desktop, mobile, super-admin",
+  "scripts": {
+    "build": "pnpm -r --filter=!mobile build",
+    "test": "pnpm -r test && pnpm test:api",
+    "typecheck": "pnpm -r typecheck",
+    "dev:api": "cd apps/api && go run ./cmd/server",
+    "dev:web": "pnpm --filter web dev",
+    "db:migrate": "cd apps/api && go run ./cmd/server migrate",
+    "db:seed": "cd apps/api && go run ./cmd/server seed",
+    "test:api": "cd apps/api && go test ./..."
+  },
+  "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "vitest": "^2.1.9"
+  }
+}

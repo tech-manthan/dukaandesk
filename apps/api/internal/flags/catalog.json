@@ -1,0 +1,434 @@
+{
+  "features": [
+    {
+      "no": 1,
+      "key": "contacts",
+      "name": "Contacts",
+      "nameHi": "संपर्क",
+      "description": "Customers and leads with tags, notes, custom fields, Excel/phone import",
+      "dependsOn": [],
+      "platform": false,
+      "v1": true
+    },
+    {
+      "no": 2,
+      "key": "pipeline",
+      "name": "Leads pipeline",
+      "nameHi": "लीड पाइपलाइन",
+      "description": "Stages, source, value and next follow-up date for each deal",
+      "dependsOn": [
+        "contacts"
+      ],
+      "platform": false,
+      "v1": true
+    },
+    {
+      "no": 3,
+      "key": "followups",
+      "name": "Follow-ups and reminders",
+      "nameHi": "फॉलो-अप और रिमाइंडर",
+      "description": "Tasks with in-app and WhatsApp alerts",
+      "dependsOn": [
+        "contacts"
+      ],
+      "platform": false,
+      "v1": true
+    },
+    {
+      "no": 4,
+      "key": "whatsapp",
+      "name": "WhatsApp inbox",
+      "nameHi": "व्हाट्सऐप इनबॉक्स",
+      "description": "Chats, templates and broadcasts logged against the contact",
+      "dependsOn": [
+        "contacts"
+      ],
+      "platform": false,
+      "v1": true
+    },
+    {
+      "no": 5,
+      "key": "invoicing",
+      "name": "Quotes and GST invoices",
+      "nameHi": "कोटेशन और GST बिल",
+      "description": "Branded quotes and invoices with GSTIN, HSN, CGST/SGST/IGST",
+      "dependsOn": [
+        "contacts"
+      ],
+      "platform": false,
+      "v1": true
+    },
+    {
+      "no": 6,
+      "key": "payments",
+      "name": "Payments",
+      "nameHi": "भुगतान",
+      "description": "UPI links and QR, part payments, automatic dues reminders",
+      "dependsOn": [
+        "invoicing"
+      ],
+      "platform": false,
+      "v1": true
+    },
+    {
+      "no": 7,
+      "key": "catalogue",
+      "name": "Products and services",
+      "nameHi": "उत्पाद और सेवाएं",
+      "description": "Catalogue with prices, HSN, GST rate and stock",
+      "dependsOn": [],
+      "platform": false,
+      "v1": false
+    },
+    {
+      "no": 8,
+      "key": "staff",
+      "name": "Staff and roles",
+      "nameHi": "स्टाफ और भूमिकाएं",
+      "description": "Salespeople with own leads, targets and permissions",
+      "dependsOn": [],
+      "platform": false,
+      "v1": false
+    },
+    {
+      "no": 9,
+      "key": "field_visits",
+      "name": "Field visits",
+      "nameHi": "फील्ड विज़िट",
+      "description": "Check-in with location, visit notes and photos",
+      "dependsOn": [
+        "contacts"
+      ],
+      "platform": false,
+      "v1": false
+    },
+    {
+      "no": 10,
+      "key": "calls",
+      "name": "Calls",
+      "nameHi": "कॉल",
+      "description": "Click to call, call logs and notes after a call",
+      "dependsOn": [
+        "contacts"
+      ],
+      "platform": false,
+      "v1": false
+    },
+    {
+      "no": 11,
+      "key": "campaigns",
+      "name": "Campaigns",
+      "nameHi": "अभियान",
+      "description": "Festival offers and birthday wishes by WhatsApp, SMS or email",
+      "dependsOn": [
+        "contacts"
+      ],
+      "platform": false,
+      "v1": false
+    },
+    {
+      "no": 12,
+      "key": "reports",
+      "name": "Reports",
+      "nameHi": "रिपोर्ट",
+      "description": "Sales by person, lead sources, conversion and dues dashboard",
+      "dependsOn": [],
+      "platform": false,
+      "v1": true
+    },
+    {
+      "no": 13,
+      "key": "languages_offline",
+      "name": "Languages and offline",
+      "nameHi": "भाषाएं और ऑफ़लाइन",
+      "description": "Hindi and regional languages, offline mobile with sync",
+      "dependsOn": [],
+      "platform": false,
+      "v1": false
+    },
+    {
+      "no": 14,
+      "key": "integrations",
+      "name": "Integrations",
+      "nameHi": "इंटीग्रेशन",
+      "description": "Tally and Zoho Books export, web forms, IndiaMART and JustDial leads",
+      "dependsOn": [
+        "contacts"
+      ],
+      "platform": false,
+      "v1": false
+    },
+    {
+      "no": 15,
+      "key": "ai_assistant",
+      "name": "AI assistant",
+      "nameHi": "AI सहायक",
+      "description": "Writes replies and follow-ups, sums up history, suggests next action",
+      "dependsOn": [
+        "contacts"
+      ],
+      "platform": false,
+      "v1": true
+    },
+    {
+      "no": 16,
+      "key": "lead_scoring",
+      "name": "Lead scoring",
+      "nameHi": "लीड स्कोरिंग",
+      "description": "Hot leads by activity, budget and reply speed",
+      "dependsOn": [
+        "pipeline"
+      ],
+      "platform": false,
+      "v1": false
+    },
+    {
+      "no": 17,
+      "key": "voice_notes",
+      "name": "Voice notes to CRM",
+      "nameHi": "वॉइस नोट से CRM",
+      "description": "Speak in Hindi or English, becomes a note, task or lead",
+      "dependsOn": [
+        "contacts"
+      ],
+      "platform": false,
+      "v1": false
+    },
+    {
+      "no": 18,
+      "key": "card_scanner",
+      "name": "Business card scanner",
+      "nameHi": "विज़िटिंग कार्ड स्कैनर",
+      "description": "Snap a visiting card and the contact is created",
+      "dependsOn": [
+        "contacts"
+      ],
+      "platform": false,
+      "v1": false
+    },
+    {
+      "no": 19,
+      "key": "customer_portal",
+      "name": "Customer portal",
+      "nameHi": "ग्राहक पोर्टल",
+      "description": "Customers see quotes, invoices and dues and pay from one link",
+      "dependsOn": [
+        "invoicing"
+      ],
+      "platform": false,
+      "v1": false
+    },
+    {
+      "no": 20,
+      "key": "appointments",
+      "name": "Appointments",
+      "nameHi": "अपॉइंटमेंट",
+      "description": "Booking links and slots for service businesses",
+      "dependsOn": [
+        "contacts"
+      ],
+      "platform": false,
+      "v1": false
+    },
+    {
+      "no": 21,
+      "key": "tickets",
+      "name": "Support tickets",
+      "nameHi": "सपोर्ट टिकट",
+      "description": "Complaints and service requests with WhatsApp status updates",
+      "dependsOn": [
+        "contacts"
+      ],
+      "platform": false,
+      "v1": false
+    },
+    {
+      "no": 22,
+      "key": "renewals",
+      "name": "AMC and renewals",
+      "nameHi": "AMC और नवीनीकरण",
+      "description": "Reminders before warranties, contracts and subscriptions expire",
+      "dependsOn": [
+        "contacts"
+      ],
+      "platform": false,
+      "v1": false
+    },
+    {
+      "no": 23,
+      "key": "cashbook",
+      "name": "Expenses and daily cash book",
+      "nameHi": "खर्च और रोज़ का कैश बुक",
+      "description": "Money in and out, profit for the day",
+      "dependsOn": [],
+      "platform": false,
+      "v1": false
+    },
+    {
+      "no": 24,
+      "key": "khata",
+      "name": "Khata ledger",
+      "nameHi": "खाता बही",
+      "description": "Credit to regular customers with running balance and reminders",
+      "dependsOn": [
+        "contacts"
+      ],
+      "platform": false,
+      "v1": true
+    },
+    {
+      "no": 25,
+      "key": "loyalty",
+      "name": "Loyalty and referrals",
+      "nameHi": "लॉयल्टी और रेफ़रल",
+      "description": "Points, coupons and referral rewards",
+      "dependsOn": [
+        "contacts"
+      ],
+      "platform": false,
+      "v1": false
+    },
+    {
+      "no": 26,
+      "key": "industry_templates",
+      "name": "Industry templates",
+      "nameHi": "उद्योग टेम्पलेट",
+      "description": "Ready setups for retail, real estate, education, clinics, travel, services",
+      "dependsOn": [],
+      "platform": false,
+      "v1": true
+    },
+    {
+      "no": 27,
+      "key": "automations",
+      "name": "Automations",
+      "nameHi": "ऑटोमेशन",
+      "description": "When this happens, do that rules",
+      "dependsOn": [],
+      "platform": false,
+      "v1": false
+    },
+    {
+      "no": 28,
+      "key": "multi_branch",
+      "name": "Multi-branch",
+      "nameHi": "मल्टी-ब्रांच",
+      "description": "One owner dashboard across shops with separate teams and stock",
+      "dependsOn": [
+        "staff"
+      ],
+      "platform": false,
+      "v1": false
+    },
+    {
+      "no": 29,
+      "key": "data_safety",
+      "name": "Data safety",
+      "nameHi": "डेटा सुरक्षा",
+      "description": "Daily backups, activity log, data stored in India",
+      "dependsOn": [],
+      "platform": false,
+      "v1": false
+    },
+    {
+      "no": 30,
+      "key": "super_admin",
+      "name": "Super-admin panel",
+      "nameHi": "सुपर-एडमिन पैनल",
+      "description": "Switch flags per business, manage plans and billing, see usage",
+      "dependsOn": [],
+      "platform": true,
+      "v1": true
+    }
+  ],
+  "plans": [
+    {
+      "code": "starter",
+      "name": "Starter",
+      "pricePaise": 49900,
+      "maxUsers": 2,
+      "maxContacts": 1000,
+      "features": [
+        "contacts",
+        "pipeline",
+        "followups",
+        "invoicing",
+        "payments",
+        "catalogue",
+        "reports",
+        "languages_offline",
+        "khata",
+        "industry_templates"
+      ]
+    },
+    {
+      "code": "growth",
+      "name": "Growth",
+      "pricePaise": 149900,
+      "maxUsers": 10,
+      "maxContacts": 10000,
+      "features": [
+        "contacts",
+        "pipeline",
+        "followups",
+        "invoicing",
+        "payments",
+        "catalogue",
+        "reports",
+        "languages_offline",
+        "khata",
+        "industry_templates",
+        "whatsapp",
+        "staff",
+        "calls",
+        "campaigns",
+        "ai_assistant",
+        "lead_scoring",
+        "customer_portal",
+        "appointments",
+        "tickets",
+        "renewals",
+        "cashbook",
+        "field_visits"
+      ]
+    },
+    {
+      "code": "pro",
+      "name": "Pro",
+      "pricePaise": 399900,
+      "maxUsers": 50,
+      "maxContacts": 100000,
+      "features": [
+        "contacts",
+        "pipeline",
+        "followups",
+        "invoicing",
+        "payments",
+        "catalogue",
+        "reports",
+        "languages_offline",
+        "khata",
+        "industry_templates",
+        "whatsapp",
+        "staff",
+        "calls",
+        "campaigns",
+        "ai_assistant",
+        "lead_scoring",
+        "customer_portal",
+        "appointments",
+        "tickets",
+        "renewals",
+        "cashbook",
+        "field_visits",
+        "integrations",
+        "voice_notes",
+        "card_scanner",
+        "loyalty",
+        "automations",
+        "multi_branch",
+        "data_safety"
+      ]
+    }
+  ]
+}
