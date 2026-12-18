@@ -1,0 +1,182 @@
+[
+ {
+  "pair": "White text on Teal 600 (primary button)",
+  "fg": "#FFFFFF",
+  "bg": "#0B6E69",
+  "ratio": 6.09,
+  "AA_normal": true,
+  "AA_large": true,
+  "AAA": false
+ },
+ {
+  "pair": "Cream text on Teal 600",
+  "fg": "#FFF9EE",
+  "bg": "#0B6E69",
+  "ratio": 5.81,
+  "AA_normal": true,
+  "AA_large": true,
+  "AAA": false
+ },
+ {
+  "pair": "Teal 600 text on white (links)",
+  "fg": "#0B6E69",
+  "bg": "#FFFFFF",
+  "ratio": 6.09,
+  "AA_normal": true,
+  "AA_large": true,
+  "AAA": false
+ },
+ {
+  "pair": "Teal 600 text on Cream",
+  "fg": "#0B6E69",
+  "bg": "#FFF9EE",
+  "ratio": 5.81,
+  "AA_normal": true,
+  "AA_large": true,
+  "AAA": false
+ },
+ {
+  "pair": "Ink 900 text on Marigold 400 (accent button)",
+  "fg": "#121C1B",
+  "bg": "#F5A524",
+  "ratio": 8.52,
+  "AA_normal": true,
+  "AA_large": true,
+  "AAA": true
+ },
+ {
+  "pair": "White text on Marigold 400 (avoid)",
+  "fg": "#FFFFFF",
+  "bg": "#F5A524",
+  "ratio": 2.04,
+  "AA_normal": false,
+  "AA_large": false,
+  "AAA": false
+ },
+ {
+  "pair": "Marigold 600 text on white",
+  "fg": "#A15C04",
+  "bg": "#FFFFFF",
+  "ratio": 5.19,
+  "AA_normal": true,
+  "AA_large": true,
+  "AAA": false
+ },
+ {
+  "pair": "Ink 900 body text on white",
+  "fg": "#121C1B",
+  "bg": "#FFFFFF",
+  "ratio": 17.39,
+  "AA_normal": true,
+  "AA_large": true,
+  "AAA": true
+ },
+ {
+  "pair": "Ink 600 secondary text on white",
+  "fg": "#4D5A59",
+  "bg": "#FFFFFF",
+  "ratio": 7.19,
+  "AA_normal": true,
+  "AA_large": true,
+  "AAA": true
+ },
+ {
+  "pair": "Ink 500 muted text on white",
+  "fg": "#6A7574",
+  "bg": "#FFFFFF",
+  "ratio": 4.76,
+  "AA_normal": true,
+  "AA_large": true,
+  "AAA": false
+ },
+ {
+  "pair": "Ink 400 on white (placeholder only)",
+  "fg": "#8F9998",
+  "bg": "#FFFFFF",
+  "ratio": 2.93,
+  "AA_normal": false,
+  "AA_large": false,
+  "AAA": false
+ },
+ {
+  "pair": "White on Rani 600",
+  "fg": "#FFFFFF",
+  "bg": "#C0266D",
+  "ratio": 5.62,
+  "AA_normal": true,
+  "AA_large": true,
+  "AAA": false
+ },
+ {
+  "pair": "Success text on success bg",
+  "fg": "#0E7A3F",
+  "bg": "#E6F6EC",
+  "ratio": 4.84,
+  "AA_normal": true,
+  "AA_large": true,
+  "AAA": false
+ },
+ {
+  "pair": "Warning text on warning bg",
+  "fg": "#B45309",
+  "bg": "#FEF3C7",
+  "ratio": 4.51,
+  "AA_normal": true,
+  "AA_large": true,
+  "AAA": false
+ },
+ {
+  "pair": "Error text on error bg",
+  "fg": "#C62828",
+  "bg": "#FDECEA",
+  "ratio": 4.92,
+  "AA_normal": true,
+  "AA_large": true,
+  "AAA": false
+ },
+ {
+  "pair": "Info text on info bg",
+  "fg": "#2457C5",
+  "bg": "#E8EFFC",
+  "ratio": 5.6,
+  "AA_normal": true,
+  "AA_large": true,
+  "AAA": false
+ },
+ {
+  "pair": "Dark: text on bg",
+  "fg": "#E9EFEE",
+  "bg": "#0D1615",
+  "ratio": 15.79,
+  "AA_normal": true,
+  "AA_large": true,
+  "AAA": true
+ },
+ {
+  "pair": "Dark: muted on surface",
+  "fg": "#9DB0AD",
+  "bg": "#15211F",
+  "ratio": 7.29,
+  "AA_normal": true,
+  "AA_large": true,
+  "AAA": true
+ },
+ {
+  "pair": "Dark: Ink 900 on primary button",
+  "fg": "#121C1B",
+  "bg": "#34B7A7",
+  "ratio": 7.02,
+  "AA_normal": true,
+  "AA_large": true,
+  "AAA": true
+ },
+ {
+  "pair": "Dark: primary text on bg",
+  "fg": "#34B7A7",
+  "bg": "#0D1615",
+  "ratio": 7.42,
+  "AA_normal": true,
+  "AA_large": true,
+  "AAA": true
+ }
+]

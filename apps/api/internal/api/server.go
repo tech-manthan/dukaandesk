@@ -413,10 +413,10 @@ func (s *Server) requireSuperAdmin(next http.Handler) http.Handler {
 // Audit writes an activity-log line. It never fails the request.
 func (s *Server) Audit(ctx context.Context, c *Ctx, action, entity, entityID string, meta any) {
 	var tid, uid any
-	if c.Tenant != nil {
+	if c.Tenant != nil && c.Tenant.ID != "" {
 		tid = c.Tenant.ID
 	}
-	if c.User != nil {
+	if c.User != nil && c.User.ID != "" {
 		uid = c.User.ID
 	}
 	m := map[string]any{}

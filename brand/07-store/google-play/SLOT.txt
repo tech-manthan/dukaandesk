@@ -1,0 +1,1 @@
+Phone screen slot in screenshot-frame-phone-1080x1920-*: x=148 y=471 w=783 h=1727 (corner radius 80). Frame 1 shows a sample screen; frames 2-5 have an empty slot for a real screenshot. Edit the SVG to swap headlines.

@@ -76,6 +76,7 @@ var tasksRes = &Resource{
 		{Name: "title", Kind: "text", Required: true}, {Name: "notes", Kind: "text"}, {Name: "due_at", Kind: "ts", Required: true},
 		{Name: "contact_id", Kind: "uuid"}, {Name: "deal_id", Kind: "uuid"}, {Name: "assignee_id", Kind: "uuid"}, {Name: "owner_id", Kind: "uuid"},
 		{Name: "remind_via", Kind: "textarr"}, {Name: "status", Kind: "text", Enum: []string{"open", "done", "cancelled"}},
+		{Name: "updated_at", Kind: "ts", ReadOnly: true},
 	},
 }
 

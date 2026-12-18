@@ -1,0 +1,1 @@
+Phone screen slot in screenshot-frame-iphone-6.9in-1290x2796-*: x=177 y=678 w=936 h=2063 (corner radius 96). Frame 1 shows a sample screen; frames 2-5 have an empty slot for a real screenshot. Edit the SVG to swap headlines.
