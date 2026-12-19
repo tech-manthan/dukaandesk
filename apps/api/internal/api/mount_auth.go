@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
@@ -249,8 +250,9 @@ func (s *Server) mountAuth(rt *router) {
 
 	rt.handle("POST", "/auth/change-password", "", "Change your password", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var in struct {
-			Current string `json:"current"`
-			New     string `json:"new"`
+			Current  string `json:"current"`
+			New      string `json:"new"`
+			Remember bool   `json:"remember"`
 		}
 		if err := readJSON(r, &in); err != nil {
 			return nil, err
@@ -278,19 +280,19 @@ func (s *Server) mountAuth(rt *router) {
 		if r.Header.Get("Authorization") == "" {
 			mode = "cookie"
 		}
-		out, err := s.issueSession(r.Context(), w, c.User, mode, true)
+		out, err := s.issueSession(r.Context(), w, c.User, mode, in.Remember)
 		if err != nil {
 			return nil, err
 		}
 		out["ok"] = true
 		return withStatus(200, out), nil
-	})
+	}, anyUser)
 	rt.handle("POST", "/auth/logout-all", "", "Sign out on every device", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		c := C(r)
 		s.DB.Exec(r.Context(), `update users set token_version=token_version+1 where id=$1`, c.UID())
 		s.Audit(r.Context(), c, "user.logout_all", "user", c.UID(), nil)
 		return withStatus(200, map[string]bool{"ok": true}), nil
-	})
+	}, anyUser)
 
 	// ---- business settings ----
 	rt.handle("GET", "/settings", "", "Business profile, branding and settings", func(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -326,11 +328,23 @@ func (s *Server) mountAuth(rt *router) {
 			}
 		}
 		br, st := "{}", "{}"
-		if len(in.Branding) > 0 {
+		if len(in.Branding) > 0 && string(in.Branding) != "null" {
+			if err := checkBranding(in.Branding); err != nil {
+				return nil, err
+			}
 			br = string(in.Branding)
 		}
-		if len(in.Settings) > 0 {
-			st = string(in.Settings)
+		if len(in.Settings) > 0 && string(in.Settings) != "null" {
+			clean, err := s.checkSettings(r.Context(), c, in.Settings)
+			if err != nil {
+				return nil, err
+			}
+			st = clean
+		}
+		for _, p := range []*string{in.Name, in.Address, in.Phone, in.Email} {
+			if p != nil && len(*p) > 300 {
+				return nil, BadRequest("A field is too long")
+			}
 		}
 		_, err := s.DB.Exec(r.Context(), `update tenants set
 			name=coalesce($2,name), gstin=coalesce(nullif($3,''),gstin), state_code=coalesce($4,state_code), address=coalesce($5,address),
@@ -437,4 +451,86 @@ func weakPassword(pw string) string {
 		return "That password is too common. Pick another one."
 	}
 	return ""
+}
+
+var prefixRe = regexp.MustCompile(`^[A-Za-z0-9-]{1,10}$`)
+var vpaRe = regexp.MustCompile(`^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.-]{2,32}$`)
+var hexColour = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+
+// checkSettings validates the keys the server acts on and refuses anything that
+// isn't plain data. It returns the JSON to merge into the business's settings.
+func (s *Server) checkSettings(ctx context.Context, c *Ctx, raw json.RawMessage) (string, error) {
+	if len(raw) > 16<<10 {
+		return "", BadRequest("Settings are too big")
+	}
+	m := map[string]any{}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return "", BadRequest("settings must be an object")
+	}
+	intIn := func(k string, lo, hi float64) error {
+		v, ok := m[k]
+		if !ok || v == nil {
+			return nil
+		}
+		f, isNum := v.(float64)
+		if !isNum || f != float64(int64(f)) || f < lo || f > hi {
+			return BadRequest(fmt.Sprintf("%s must be a whole number from %v to %v", k, lo, hi))
+		}
+		return nil
+	}
+	for k, r := range map[string][2]float64{"portal_link_days": {1, 365}, "dues_reminder_days": {1, 60}, "payment_terms_days": {0, 365},
+		"loyalty_points_per_100": {0, 100}, "loyalty_point_value_paise": {0, 10000}, "referral_points": {0, 100000}} {
+		if err := intIn(k, r[0], r[1]); err != nil {
+			return "", err
+		}
+	}
+	for _, k := range []string{"invoice_prefix", "quote_prefix"} {
+		if v, ok := m[k]; ok && v != nil {
+			if str, ok := v.(string); !ok || !prefixRe.MatchString(str) {
+				return "", BadRequest(k + " can have letters, numbers and - (up to 10)")
+			}
+		}
+	}
+	if v, ok := m["upi_vpa"]; ok && v != nil && v != "" {
+		if str, ok := v.(string); !ok || !vpaRe.MatchString(str) {
+			return "", BadRequest("UPI ID looks wrong (like name@bank)")
+		}
+	}
+	if v, ok := m["lead_owner_id"]; ok && v != nil && v != "" {
+		var okU bool
+		s.DB.QueryRow(ctx, `select exists(select 1 from users where id::text=$1 and tenant_id=$2 and active)`, fmt.Sprint(v), c.TID()).Scan(&okU)
+		if !okU {
+			return "", BadRequest("lead_owner_id must be someone in your team")
+		}
+	}
+	if v, ok := m["language"]; ok && v != nil {
+		if _, ok := v.(string); !ok {
+			return "", BadRequest("language must be text")
+		}
+	}
+	b, _ := json.Marshal(m)
+	return string(b), nil
+}
+
+func checkBranding(raw json.RawMessage) error {
+	if len(raw) > 8<<10 {
+		return BadRequest("Branding is too big")
+	}
+	m := map[string]any{}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return BadRequest("branding must be an object")
+	}
+	for k, v := range m {
+		str, ok := v.(string)
+		if v != nil && !ok {
+			return BadRequest("branding values are text")
+		}
+		if strings.Contains(strings.ToLower(k), "colo") && str != "" && !hexColour.MatchString(str) {
+			return BadRequest("Colours look like #0B6E69")
+		}
+		if len(str) > 500 {
+			return BadRequest("A branding value is too long")
+		}
+	}
+	return nil
 }

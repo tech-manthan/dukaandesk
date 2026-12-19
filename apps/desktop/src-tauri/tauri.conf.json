@@ -73,7 +73,8 @@
       "icons/macos/DukaanDesk.icns"
     ],
     "linux": {
-      "deb": { "depends": [] }
+      "deb": { "depends": ["libssl3"] },
+      "rpm": { "depends": ["openssl-libs"] }
     },
     "windows": {
       "webviewInstallMode": { "type": "downloadBootstrapper" }

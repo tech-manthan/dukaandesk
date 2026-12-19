@@ -1,8 +1,9 @@
-// Signed-in state: the token store (auth.ts) plus /api/me through react-query.
+// Signed-in state: the session store (auth.ts) plus /api/me through react-query.
 import { useQuery, type QueryClient } from '@tanstack/react-query'
 import { useSyncExternalStore } from 'react'
-import { api, ApiError } from './api'
-import { auth, authVersion } from './auth'
+import { adminApi, api, ApiError, refreshCsrf } from './api'
+import { auth, authVersion, tokenClaims } from './auth'
+import { isBrowser } from './config'
 import type { Flags, Permissions } from './flags'
 
 export interface Tenant {
@@ -12,21 +13,11 @@ export interface Tenant {
 export interface User { id: string; tenant_id?: string; branch_id?: string | null; name: string; email: string; phone?: string; role: string; permissions?: Permissions; language?: string }
 export interface Feature { no: number; key: string; name: string; nameHi: string; description: string; dependsOn: string[]; platform?: boolean; v1?: boolean }
 export interface Me {
-  user: User; tenant: Tenant; flags: Flags; permissions: Permissions; impersonated_by?: string; trial_ends_at?: string | null
+  user: User; tenant: Tenant; flags: Flags; permissions: Permissions; impersonated_by?: string; trial_ends_at?: string | null; mfa_enabled?: boolean
   catalog?: { features: Feature[] }
 }
 
-/** Reads the role and expiry from the token's payload. This only picks a landing page; the API decides access. */
-export function tokenClaims(token: string | null): { role?: string; exp?: number; tid?: string } {
-  if (!token) return {}
-  try {
-    const part = token.split('.')[1]
-    if (!part) return {}
-    const json = atob(part.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(part.length / 4) * 4, '='))
-    const c = JSON.parse(json)
-    return { role: typeof c.role === 'string' ? c.role : undefined, exp: typeof c.exp === 'number' ? c.exp : undefined, tid: typeof c.tid === 'string' ? c.tid : undefined }
-  } catch { return {} }
-}
+export { tokenClaims } from './auth'
 export const isExpired = (token: string | null, now = Date.now()) => {
   const { exp } = tokenClaims(token)
   return exp !== undefined && exp * 1000 < now
@@ -34,15 +25,14 @@ export const isExpired = (token: string | null, now = Date.now()) => {
 
 export function useAuth() {
   useSyncExternalStore(auth.subscribe, authVersion, () => 0)
-  const own = auth.ownToken()
   const imp = auth.impersonation()
-  const role = tokenClaims(own).role
-  return { ready: auth.ready, signedIn: !!own, token: auth.businessToken(), role, isSuperAdmin: role === 'superadmin', impersonation: imp }
+  const role = auth.role()
+  return { ready: auth.ready, signedIn: auth.signedIn(), role, isSuperAdmin: role === 'superadmin', impersonation: imp, mode: auth.mode() }
 }
 
 export function useMe() {
   const a = useAuth()
-  const enabled = a.ready && !!a.token && (!a.isSuperAdmin || !!a.impersonation)
+  const enabled = a.ready && a.signedIn && (!a.isSuperAdmin || !!a.impersonation)
   return useQuery<Me, ApiError>({
     queryKey: ['me', a.impersonation?.tenantId ?? 'own'],
     queryFn: () => api.get<Me>('/me'),
@@ -52,6 +42,74 @@ export function useMe() {
   })
 }
 
+export interface AdminMe { user: User; mfa_enabled: boolean }
+
+/** The signed-in super-admin (GET /api/admin/me), shared by the admin pages. */
+export function useAdminMe(enabled = true) {
+  return useQuery<AdminMe, ApiError>({ queryKey: ['admin-me'], queryFn: () => adminApi.get<AdminMe>('/me'), enabled, staleTime: 60_000, retry: false })
+}
+
+let restoring: Promise<void> | null = null
+/**
+ * Loads the session once on the client. Desktop: the saved bearer token. Browser: asks the API whether
+ * this browser has a session cookie (GET /auth/csrf, which also gives the CSRF token), then who it is.
+ */
+export function restoreSession(): Promise<void> {
+  if (auth.ready || !isBrowser()) return Promise.resolve()
+  if (restoring) return restoring
+  restoring = (async () => {
+    try {
+      if (auth.mode() === 'bearer') { await auth.loadBearer(); return }
+      const csrf = await refreshCsrf()
+      if (!csrf) { auth.restored(null, null); return }
+      // Not a secret: which kind of account signed in here last, so we ask the right endpoint first.
+      const tryBusiness = async (): Promise<'yes' | 'no' | 'other'> => {
+        try { auth.restored((await api.get<Me>('/me', undefined, { token: 'none' })).user, csrf); return 'yes' } catch (e) {
+          const st = e instanceof ApiError ? e.status : -1
+          if (st === 403) return 'other' // a super-admin (no business) — or not ours to judge here
+          if (st === 401) return 'no'
+          // Signed in, but /me failed for another reason (suspended, offline): let the app shell show it.
+          auth.restored({ role: 'member' }, csrf); return 'yes'
+        }
+      }
+      const tryAdmin = async (): Promise<'yes' | 'no' | 'other'> => {
+        try { auth.restored((await api.get<AdminMe>('/admin/me', undefined, { token: 'none' })).user, csrf); return 'yes' } catch (e) {
+          // The API answers 403 for both "not a super-admin" and a stale super-admin session.
+          return e instanceof ApiError && (e.status === 403 || e.status === 401) ? 'other' : 'no'
+        }
+      }
+      // Not a secret: which kind of account signed in here last, so we ask the right endpoint first.
+      const first = auth.whoHint() === 'admin' ? tryAdmin : tryBusiness
+      const second = first === tryAdmin ? tryBusiness : tryAdmin
+      const r1 = await first()
+      if (r1 === 'yes') return
+      if (r1 === 'other' && (await second()) === 'yes') return
+      auth.restored(null, null)
+    } finally { restoring = null }
+  })()
+  return restoring
+}
+
+/** Signs out of this browser (clears the session and support cookies) or this desktop app. */
+export async function signOut(qc: QueryClient) {
+  if (auth.mode() === 'cookie') await api.post('/auth/logout', {}, { token: 'none' }).catch(() => undefined)
+  await auth.clear()
+  qc.clear()
+}
+
+/** Ends every session of this person on every device, then this one. */
+export async function signOutEverywhere(qc: QueryClient) {
+  await api.post('/auth/logout-all', {}, { token: 'own' })
+  await signOut(qc)
+}
+
+/** Leaves a support session: the API clears the support cookie; the admin's own session stays. */
+export async function exitSupport(qc: QueryClient) {
+  if (auth.mode() === 'cookie') await api.post('/auth/support/exit', {}, { token: 'own' }).catch(() => undefined)
+  auth.stopImpersonation()
+  qc.clear()
+}
+
 /** Days left in the trial, or null when not on trial. */
 export function trialDaysLeft(me: Pick<Me, 'trial_ends_at' | 'tenant'> | undefined, now = Date.now()): number | null {
   const end = me?.trial_ends_at
@@ -59,9 +117,4 @@ export function trialDaysLeft(me: Pick<Me, 'trial_ends_at' | 'tenant'> | undefin
   const ms = new Date(end).getTime() - now
   if (Number.isNaN(ms)) return null
   return Math.max(0, Math.ceil(ms / 86_400_000))
-}
-
-export async function signOut(qc: QueryClient) {
-  await auth.clear()
-  qc.clear()
 }

@@ -27,6 +27,12 @@ class FakeServer {
   final List<List<Map<String, dynamic>>> syncBatches = [];
   final List<String> requests = [];
   Map<String, dynamic> pullExtra = {};
+
+  /// Extra endpoints for a test: 'POST /api/auth/login' -> handler.
+  final Map<String, http.Response Function(http.Request)> routes = {};
+
+  /// Replaces the whole /api/sync/pull answer (raw text) when set.
+  String? pullBody;
   int _next = 1;
   String serverTime = '2026-12-18T10:00:00Z';
   Map<String, dynamic> flags = {
@@ -51,6 +57,8 @@ class FakeServer {
     requests.add('${req.method} ${req.url.path}');
     if (offline) throw http.ClientException('Network is unreachable', req.url);
     final path = req.url.path;
+    final route = routes['${req.method} $path'];
+    if (route != null) return route(req);
     Map<String, dynamic> body() => req.body.isEmpty ? {} : Map<String, dynamic>.from(jsonDecode(req.body) as Map);
     http.Response json(Object o, [int status = 200]) =>
         http.Response(jsonEncode(o), status, headers: {'content-type': 'application/json; charset=utf-8'});
@@ -85,6 +93,7 @@ class FakeServer {
       return json({'results': results, 'server_time': serverTime});
     }
     if (path == '/api/sync/pull') {
+      if (pullBody != null) return http.Response(pullBody!, 200, headers: {'content-type': 'application/json; charset=utf-8'});
       final out = <String, dynamic>{'server_time': serverTime};
       for (final e in syncEntities) {
         out[e] = [...tables[e]!.values];
@@ -151,6 +160,8 @@ class Harness {
   final AppState app;
 
   Future<void> close() async {
+    await app.idle();
+    await sync.halt();
     sync.dispose();
     await db.close();
   }
@@ -171,6 +182,7 @@ Future<Harness> makeHarness({FakeServer? server, bool noIsolate = false, bool si
   final app = AppState(db: db, tokens: tokens, prefs: prefs, api: api, store: store, sync: sync, strings: AppStrings(cache: DbStringsCache(db)));
   if (signedIn) {
     await db.setJson('me', srv.me());
+    db.currentUserId = meUserId;
   }
   return Harness(srv, db, api, store, sync, app);
 }

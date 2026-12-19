@@ -49,6 +49,18 @@ function ContactDetail() {
   })
   const convert = useMutation({ mutationFn: () => api.post(p`/contacts/${id}/convert`, {}), onSuccess: () => { toast('Now a customer'); qc.invalidateQueries({ queryKey: ['contact', id] }) }, onError: toastError })
   const del = useMutation({ mutationFn: () => api.del(p`/contacts/${id}`), onSuccess: () => { toast('Contact deleted'); qc.invalidateQueries({ queryKey: ['contacts'] }); navigate({ to: '/contacts' }) }, onError: toastError })
+  const [newLink, setNewLink] = useState<string | null>(null)
+  // The old link stops working as soon as a new one is made.
+  const portalLink = useMutation({
+    mutationFn: (send: boolean) => api.post<{ url: string; sent: boolean }>(p`/contacts/${id}/portal-link`, { send }).then((r) => ({ ...r, send })),
+    onSuccess: (r) => {
+      qc.invalidateQueries({ queryKey: ['contact', id] })
+      if (r.send) { toast(r.sent ? 'Customer page link sent to their phone' : 'New link made, but it couldn’t be sent. Copy it instead.', r.sent ? 'ok' : 'bad'); if (!r.sent) setNewLink(r.url); return }
+      setNewLink(r.url)
+      navigator.clipboard?.writeText(r.url).then(() => toast('New link copied'), () => toast('New link made'))
+    },
+    onError: toastError,
+  })
   const remind = useMutation({ mutationFn: () => api.post(p`/contacts/${id}/khata/remind`, {}), onSuccess: () => toast('Reminder sent on WhatsApp'), onError: toastError })
 
   if (c.isLoading) return <Loading />
@@ -99,11 +111,20 @@ function ContactDetail() {
               {ct.birthday && <><dt className="text-muted">Birthday</dt><dd className="m-0">{fmtDate(ct.birthday)}</dd></>}
               {ct.budget_paise ? <><dt className="text-muted">Budget</dt><dd className="m-0">{inr(ct.budget_paise)}</dd></> : null}
             </dl>
-            {portal && (
-              <div className="mt-3 rounded-[8px] bg-ground p-2 text-[12px]">
-                <div className="font-semibold">Customer portal link</div>
-                <div className="break-all text-muted">{portal}</div>
-                <button type="button" className="mt-1 font-semibold text-[#0B6E69]" onClick={() => navigator.clipboard?.writeText(portal).then(() => toast('Link copied'))}>Copy link</button>
+            {isOn(f, 'customer_portal') && (
+              <div className="mt-3 rounded-[8px] bg-ground p-2 text-[12px]" data-testid="portal-link-box">
+                <div className="font-semibold">Customer page</div>
+                {(newLink ?? portal) ? <>
+                  <div className="break-all text-muted">{newLink ?? portal}</div>
+                  {!newLink && ct.portal_token_expires_at && (new Date(ct.portal_token_expires_at).getTime() < Date.now()
+                    ? <div className="font-semibold text-bad">This link has expired. Send a new one.</div>
+                    : <div className="text-muted">Works till {fmtDate(ct.portal_token_expires_at)}</div>)}
+                  <button type="button" className="mt-1 font-semibold text-[#0B6E69]" onClick={() => navigator.clipboard?.writeText((newLink ?? portal)!).then(() => toast('Link copied'))}>Copy link</button>
+                </> : <div className="text-muted">No link yet.</div>}
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {ct.phone && <Button small icon="send" busy={portalLink.isPending && portalLink.variables === true} onClick={() => portalLink.mutate(true)}>Send customer page link</Button>}
+                  <Button small busy={portalLink.isPending && portalLink.variables === false} onClick={() => portalLink.mutate(false)}>Make new link</Button>
+                </div>
               </div>
             )}
           </Card>

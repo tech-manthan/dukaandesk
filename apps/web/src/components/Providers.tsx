@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useEffect, useState, type ReactNode } from 'react'
-import { initAuth } from '~/lib/auth'
+import { restoreSession } from '~/lib/session'
 import { publicApi, ApiError } from '~/lib/api'
 import { savedLanguage, setLanguage, type Lang } from '~/lib/i18n'
 import { desktop, isTauri } from '~/lib/desktop'
@@ -25,7 +25,7 @@ export function makeQueryClient() {
 export function Providers({ children }: { children: ReactNode }) {
   const [qc] = useState(makeQueryClient)
   useEffect(() => {
-    initAuth()
+    restoreSession()
     setLanguage(savedLanguage(), loadStrings)
     if (isTauri()) desktop.offlineStatus().catch(() => undefined)
   }, [])

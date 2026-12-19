@@ -37,6 +37,7 @@ import { Route as AdminAuditRouteImport } from './routes/admin.audit'
 import { Route as AdminFlagsRouteImport } from './routes/admin.flags'
 import { Route as AdminOutboxRouteImport } from './routes/admin.outbox'
 import { Route as AdminPlansRouteImport } from './routes/admin.plans'
+import { Route as AdminSecurityRouteImport } from './routes/admin.security'
 import { Route as AdminUsageRouteImport } from './routes/admin.usage'
 import { Route as BookSlugRouteImport } from './routes/book.$slug'
 import { Route as PortalTokenRouteImport } from './routes/portal.$token'
@@ -190,6 +191,11 @@ const AdminPlansRoute = AdminPlansRouteImport.update({
   path: '/plans',
   getParentRoute: () => AdminRoute,
 } as any)
+const AdminSecurityRoute = AdminSecurityRouteImport.update({
+  id: '/security',
+  path: '/security',
+  getParentRoute: () => AdminRoute,
+} as any)
 const AdminUsageRoute = AdminUsageRouteImport.update({
   id: '/usage',
   path: '/usage',
@@ -283,6 +289,7 @@ export interface FileRoutesByFullPath {
   '/admin/flags': typeof AdminFlagsRoute
   '/admin/outbox': typeof AdminOutboxRoute
   '/admin/plans': typeof AdminPlansRoute
+  '/admin/security': typeof AdminSecurityRoute
   '/admin/usage': typeof AdminUsageRoute
   '/book/$slug': typeof BookSlugRoute
   '/portal/$token': typeof PortalTokenRoute
@@ -324,6 +331,7 @@ export interface FileRoutesByTo {
   '/admin/flags': typeof AdminFlagsRoute
   '/admin/outbox': typeof AdminOutboxRoute
   '/admin/plans': typeof AdminPlansRoute
+  '/admin/security': typeof AdminSecurityRoute
   '/admin/usage': typeof AdminUsageRoute
   '/book/$slug': typeof BookSlugRoute
   '/portal/$token': typeof PortalTokenRoute
@@ -368,6 +376,7 @@ export interface FileRoutesById {
   '/admin/flags': typeof AdminFlagsRoute
   '/admin/outbox': typeof AdminOutboxRoute
   '/admin/plans': typeof AdminPlansRoute
+  '/admin/security': typeof AdminSecurityRoute
   '/admin/usage': typeof AdminUsageRoute
   '/book/$slug': typeof BookSlugRoute
   '/portal/$token': typeof PortalTokenRoute
@@ -412,6 +421,7 @@ export interface FileRouteTypes {
     | '/admin/flags'
     | '/admin/outbox'
     | '/admin/plans'
+    | '/admin/security'
     | '/admin/usage'
     | '/book/$slug'
     | '/portal/$token'
@@ -453,6 +463,7 @@ export interface FileRouteTypes {
     | '/admin/flags'
     | '/admin/outbox'
     | '/admin/plans'
+    | '/admin/security'
     | '/admin/usage'
     | '/book/$slug'
     | '/portal/$token'
@@ -496,6 +507,7 @@ export interface FileRouteTypes {
     | '/admin/flags'
     | '/admin/outbox'
     | '/admin/plans'
+    | '/admin/security'
     | '/admin/usage'
     | '/book/$slug'
     | '/portal/$token'
@@ -722,6 +734,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminPlansRouteImport
       parentRoute: typeof AdminRoute
     }
+    '/admin/security': {
+      id: '/admin/security'
+      path: '/security'
+      fullPath: '/admin/security'
+      preLoaderRoute: typeof AdminSecurityRouteImport
+      parentRoute: typeof AdminRoute
+    }
     '/admin/usage': {
       id: '/admin/usage'
       path: '/usage'
@@ -879,6 +898,7 @@ interface AdminRouteChildren {
   AdminFlagsRoute: typeof AdminFlagsRoute
   AdminOutboxRoute: typeof AdminOutboxRoute
   AdminPlansRoute: typeof AdminPlansRoute
+  AdminSecurityRoute: typeof AdminSecurityRoute
   AdminUsageRoute: typeof AdminUsageRoute
   AdminIndexRoute: typeof AdminIndexRoute
   AdminBusinessesIdRoute: typeof AdminBusinessesIdRoute
@@ -889,6 +909,7 @@ const AdminRouteChildren: AdminRouteChildren = {
   AdminFlagsRoute: AdminFlagsRoute,
   AdminOutboxRoute: AdminOutboxRoute,
   AdminPlansRoute: AdminPlansRoute,
+  AdminSecurityRoute: AdminSecurityRoute,
   AdminUsageRoute: AdminUsageRoute,
   AdminIndexRoute: AdminIndexRoute,
   AdminBusinessesIdRoute: AdminBusinessesIdRoute,

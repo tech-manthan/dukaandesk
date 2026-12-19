@@ -19,8 +19,11 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:allowBackup="false"
         android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:usesCleartextTraffic="false"
         android:networkSecurityConfig="@xml/network_security_config">
+        <!-- The only exported component: the launcher (MAIN/LAUNCHER) needs it. No deep
+             links or share targets, so nothing else can start the app with data. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"

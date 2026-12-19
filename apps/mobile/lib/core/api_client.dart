@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show SocketException, HandshakeException;
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:http/http.dart' as http;
 
@@ -39,6 +40,7 @@ class ApiClient {
     this.tokenGetter,
     this.timeout = const Duration(seconds: 20),
     this.onUnauthorized,
+    this.maxResponseBytes = defaultMaxResponseBytes,
   }) : _client = client ?? http.Client();
 
   /// e.g. http://10.0.2.2:8080 (no /api suffix).
@@ -47,6 +49,11 @@ class ApiClient {
   TokenGetter? tokenGetter;
   final Duration timeout;
   void Function()? onUnauthorized;
+
+  /// Bodies bigger than this are refused (a broken or hostile server can't make
+  /// the phone run out of memory). /api/sync/pull is the largest normal answer.
+  final int maxResponseBytes;
+  static const defaultMaxResponseBytes = 24 * 1024 * 1024;
 
   Uri uri(String path, [Map<String, String>? query]) {
     var base = baseUrl.trim();
@@ -73,10 +80,12 @@ class ApiClient {
       req.headers['Content-Type'] = 'application/json';
       req.body = jsonEncode(body);
     }
-    http.Response res;
+    final int status;
+    final List<int> bytes;
     try {
       final streamed = await _client.send(req).timeout(timeout);
-      res = await http.Response.fromStream(streamed).timeout(timeout);
+      status = streamed.statusCode;
+      bytes = await _readBounded(streamed).timeout(timeout);
     } on TimeoutException catch (e) {
       throw NetworkException(e);
     } on SocketException catch (e) {
@@ -87,7 +96,7 @@ class ApiClient {
       throw NetworkException(e);
     }
     dynamic decoded;
-    final text = utf8.decode(res.bodyBytes, allowMalformed: true);
+    final text = utf8.decode(bytes, allowMalformed: true);
     if (text.isNotEmpty) {
       try {
         decoded = jsonDecode(text);
@@ -95,20 +104,33 @@ class ApiClient {
         decoded = text;
       }
     }
-    if (res.statusCode >= 200 && res.statusCode < 300) return decoded;
-    var code = 'http_${res.statusCode}';
+    if (status >= 200 && status < 300) return decoded;
+    var code = 'http_$status';
     var message = '';
     if (decoded is Map) {
       code = (decoded['error'] ?? code).toString();
       message = (decoded['message'] ?? '').toString();
     }
     if (message.isEmpty) {
-      message = res.statusCode >= 500 ? 'The server had a problem. Try again.' : 'Request failed (${res.statusCode})';
+      message = status >= 500 ? 'The server had a problem. Try again.' : 'Request failed ($status)';
     }
-    final err = ApiException(res.statusCode, code, message);
+    final err = ApiException(status, code, message);
     if (err.isAuth) onUnauthorized?.call();
     throw err;
   }
+
+  Future<List<int>> _readBounded(http.StreamedResponse r) async {
+    final declared = r.contentLength;
+    if (declared != null && declared > maxResponseBytes) throw _tooLarge();
+    final out = BytesBuilder(copy: false);
+    await for (final chunk in r.stream) {
+      out.add(chunk);
+      if (out.length > maxResponseBytes) throw _tooLarge();
+    }
+    return out.takeBytes();
+  }
+
+  ApiException _tooLarge() => ApiException(413, 'response_too_large', 'The server sent more data than the app accepts.');
 
   void close() => _client.close();
 }

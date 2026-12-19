@@ -38,6 +38,18 @@ class DbStringsCache implements StringsCache {
   Future<void> save(String lang, Map<String, String> strings) => db.setJson('i18n:$lang', strings);
 }
 
+/// What the password step asked for next.
+enum LoginStep {
+  /// Signed in.
+  done,
+
+  /// Two-factor is on: ask for the 6-digit code (or a recovery code), then [AppState.verifyMfa].
+  mfaRequired,
+
+  /// A super-admin without two-factor: it has to be set up in the web app first.
+  mfaSetupRequired,
+}
+
 /// Who is signed in, what the business has switched on, and the shared services.
 class AppState extends ChangeNotifier {
   AppState({
@@ -48,6 +60,7 @@ class AppState extends ChangeNotifier {
     required this.store,
     required this.sync,
     required this.strings,
+    this.clearLocalFiles,
   }) {
     api.tokenGetter = tokens.read;
     api.onUnauthorized = _onUnauthorized;
@@ -61,10 +74,25 @@ class AppState extends ChangeNotifier {
   final SyncService sync;
   final AppStrings strings;
 
+  /// Deletes media waiting on the phone (visit photos, voice notes in the temp
+  /// folder) when the account's data goes. main() passes one; tests may not.
+  final Future<void> Function()? clearLocalFiles;
+
   Map<String, dynamic>? me;
   bool signedIn = false;
   bool ready = false;
   bool sessionExpired = false;
+
+  /// The local database couldn't be read at start-up (its key was gone) and started
+  /// empty. Shown once as a banner: changes waiting to sync may be lost.
+  bool storageReset = false;
+
+  /// Two-factor ticket from the password step (5 minutes, memory only, never stored).
+  String? _mfaToken;
+  bool get mfaPending => _mfaToken != null;
+
+  /// /api/me says two-factor sign-in is on for this user (turned on in the web app).
+  bool get mfaEnabled => me?['mfa_enabled'] == true;
 
   Map<String, dynamic> get user => Map<String, dynamic>.from((me?['user'] as Map?) ?? const {});
   Map<String, dynamic> get tenant => Map<String, dynamic>.from((me?['tenant'] as Map?) ?? const {});
@@ -92,17 +120,28 @@ class AppState extends ChangeNotifier {
     final url = prefs.getString('api_url');
     if (url != null && url.isNotEmpty) api.baseUrl = url;
     await strings.setLanguage(prefs.getString('lang') ?? 'en');
+    storageReset = db.dataLost;
     final token = await tokens.read();
     final cached = await db.getJson('me');
     if (token != null && token.isNotEmpty && cached is Map) {
       me = Map<String, dynamic>.from(cached);
       signedIn = true;
+      db.currentUserId = userId.isEmpty ? null : userId;
       await sync.loadState();
     }
     ready = true;
     notifyListeners();
-    if (signedIn) unawaited(refreshOnline());
+    if (signedIn) _background(refreshOnline());
   }
+
+  Future<void> _bg = Future.value();
+
+  /// Starts work nobody waits for (the refresh after sign-in); tests await [idle].
+  void _background(Future<void> f) => _bg = Future.wait([_bg, f.catchError((_) {})]);
+
+  /// Done when the background refreshes started so far have finished.
+  @visibleForTesting
+  Future<void> idle() => _bg;
 
   /// Refresh /me, strings and the offline copy; quietly does nothing offline.
   Future<void> refreshOnline() async {
@@ -137,14 +176,70 @@ class AppState extends ChangeNotifier {
     await strings.applyServerTable(l, res);
   }
 
-  Future<void> login(String email, String password) async {
+  /// Password step. Returns [LoginStep.done] when signed in; otherwise the screen asks
+  /// for the second factor ([verifyMfa]) or explains that it must be set up on the web.
+  Future<LoginStep> login(String email, String password) async {
+    _mfaToken = null;
     final res = await api.post('/auth/login', {'email': email.trim(), 'password': password});
+    if (res is Map && res['mfa_required'] == true) {
+      final t = res['mfa_token'];
+      if (t is! String || t.isEmpty) throw ApiException(500, 'bad_response', 'The server did not return a sign-in ticket');
+      _mfaToken = t;
+      notifyListeners();
+      return LoginStep.mfaRequired;
+    }
+    if (res is Map && res['mfa_setup_required'] == true) return LoginStep.mfaSetupRequired;
+    await _startSession(res);
+    return LoginStep.done;
+  }
+
+  /// Second step: the 6-digit code from the authenticator app or a recovery code.
+  /// `bad_code` keeps the ticket for another try; `mfa_expired` and `locked` end it,
+  /// so the screen goes back to the password.
+  Future<void> verifyMfa(String code) async {
+    final t = _mfaToken;
+    if (t == null) throw ApiException(401, 'mfa_expired', 'Sign in again');
+    final dynamic res;
+    try {
+      res = await api.post('/auth/login/verify', {'mfa_token': t, 'code': code.trim().toUpperCase()});
+    } on ApiException catch (e) {
+      if (e.code != 'bad_code') {
+        _mfaToken = null;
+        notifyListeners();
+      }
+      rethrow;
+    }
+    _mfaToken = null;
+    await _startSession(res);
+  }
+
+  /// Back to the password step.
+  void cancelMfa() {
+    _mfaToken = null;
+    notifyListeners();
+  }
+
+  Future<void> _startSession(dynamic res) async {
     final token = res is Map ? res['token']?.toString() : null;
     if (token == null || token.isEmpty) throw ApiException(500, 'bad_response', 'The server did not return a session');
-    final prevUser = (await db.getJson('me') as Map?)?['user']?['id'];
-    final newUser = res['user'] is Map ? res['user']['id'] : null;
-    if (prevUser != null && prevUser != newUser) await db.wipe(); // different person on this phone
-    await tokens.write(token);
+    final newUser = res['user'] is Map ? res['user']['id']?.toString() : null;
+    if (newUser == null || newUser.isEmpty) throw ApiException(500, 'bad_response', 'The server did not return a user');
+    final cachedMe = await db.getJson('me');
+    final prevUser = cachedMe is Map && cachedMe['user'] is Map ? cachedMe['user']['id']?.toString() : null;
+    await sync.halt();
+    try {
+      if (prevUser != newUser) {
+        // Someone else (or nobody we know) used this phone: their cache, outbox and
+        // database key go, so nothing of theirs is shown or sent under this session.
+        await db.destroy();
+        await clearLocalFiles?.call();
+        storageReset = false;
+      }
+      db.currentUserId = newUser;
+      await tokens.write(token);
+    } finally {
+      sync.resume();
+    }
     sessionExpired = false;
     sync.sessionExpired = false;
     signedIn = true;
@@ -154,15 +249,30 @@ class AppState extends ChangeNotifier {
       await setLanguage(userLang);
     }
     notifyListeners();
-    unawaited(refreshOnline());
+    _background(refreshOnline());
   }
 
+  /// Sign-out: the session token, the local database and its key are deleted; the
+  /// next sign-in starts with a new key.
   Future<void> logout() async {
-    await tokens.write(null);
-    await db.wipe();
+    await sync.halt();
+    try {
+      await tokens.write(null);
+      await db.destroy();
+      await clearLocalFiles?.call();
+    } finally {
+      sync.resume();
+    }
     me = null;
     signedIn = false;
+    _mfaToken = null;
+    await sync.loadState();
     await store.refreshCounts();
+    notifyListeners();
+  }
+
+  void dismissStorageReset() {
+    storageReset = false;
     notifyListeners();
   }
 

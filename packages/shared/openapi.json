@@ -1133,6 +1133,29 @@
         ]
       }
     },
+    "/api/auth/csrf": {
+      "get": {
+        "operationId": "getAuthCsrf",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [],
+        "summary": "The CSRF token for this browser's cookie session (call after a page reload)",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/api/auth/login": {
       "post": {
         "operationId": "postAuthLogin",

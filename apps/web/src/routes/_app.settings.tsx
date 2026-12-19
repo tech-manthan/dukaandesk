@@ -10,8 +10,10 @@ import { can, isOn } from '~/lib/flags'
 import { fmtDateTime, isEmail, isPhone10, isUpiVpa, normPhone } from '~/lib/format'
 import { setLanguage, useI18n } from '~/lib/i18n'
 import { loadStrings } from '~/components/Providers'
+import { SecurityPanel } from '~/components/SecurityPanel'
+import { auth, type SessionAnswer } from '~/lib/auth'
 
-const TABS = ['business', 'modules', 'fields', 'languages', 'branches', 'templates', 'data', 'account', 'plan'] as const
+const TABS = ['business', 'modules', 'fields', 'languages', 'branches', 'templates', 'data', 'account', 'security', 'plan'] as const
 type Tab = (typeof TABS)[number]
 
 export const Route = createFileRoute('/_app/settings')({
@@ -34,6 +36,12 @@ export function validateCustomFields(fields: CustomField[]): string | null {
   }
   return fields.length > 30 ? 'Keep it to 30 fields' : null
 }
+/** How long customer page links last: a whole number of days, 1–365, or null. */
+export function validPortalDays(v: string): number | null {
+  if (!/^\d{1,3}$/.test(v.trim())) return null
+  const n = Number(v.trim())
+  return n >= 1 && n <= 365 ? n : null
+}
 export const keyFromLabel = (l: string) => l.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').replace(/^(\d)/, 'f_$1').slice(0, 40) || 'field'
 
 function Settings() {
@@ -48,8 +56,8 @@ function Settings() {
     ...(isOn(me.flags, 'multi_branch') ? [{ value: 'branches' as Tab, label: 'Branches' }] : []),
     ...(isOn(me.flags, 'industry_templates') ? [{ value: 'templates' as Tab, label: 'Industry templates' }] : []),
     ...(isOn(me.flags, 'data_safety') ? [{ value: 'data' as Tab, label: 'Data safety' }] : []),
-    { value: 'account' as Tab, label: 'My account' }, { value: 'plan' as Tab, label: 'Plan' },
-  ].filter((t) => canSettings || t.value === 'account' || t.value === 'languages')
+    { value: 'account' as Tab, label: 'My account' }, { value: 'security' as Tab, label: 'Security' }, { value: 'plan' as Tab, label: 'Plan' },
+  ].filter((t) => canSettings || t.value === 'account' || t.value === 'security' || t.value === 'languages')
   const active = tabs.some((t) => t.value === tab) ? tab : canSettings ? 'business' : 'account'
   return (
     <>
@@ -63,6 +71,7 @@ function Settings() {
       {active === 'templates' && <TemplatesTab />}
       {active === 'data' && <DataTab />}
       {active === 'account' && <AccountTab />}
+      {active === 'security' && <SecurityPanel mfaEnabled={!!me.mfa_enabled} inSupport={!!me.impersonated_by || !!auth.impersonation()} />}
       {active === 'plan' && <PlanTab />}
     </>
   )
@@ -86,7 +95,9 @@ function BusinessTab() {
     name: t.name ?? '', gstin: t.gstin ?? '', state_code: t.state_code ?? '', address: t.address ?? '', phone: t.phone ?? '', email: t.email ?? '',
     upi_vpa: String(st.upi_vpa ?? ''), bank: String(st.bank ?? ''), invoice_prefix: String(st.invoice_prefix ?? ''), quote_prefix: String(st.quote_prefix ?? ''),
     color: br.color ?? '#0B6E69', short_name: br.short_name ?? '', tagline: br.tagline ?? '',
+    portal_link_days: String(st.portal_link_days ?? 30),
   })
+  const portalOn = isOn(me.flags, 'customer_portal')
   const [errs, setErrs] = useState<Record<string, string>>({})
   const save = useSaveSettings()
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value })
@@ -100,11 +111,13 @@ function BusinessTab() {
     if (!/^[A-Z0-9-]{0,10}$/i.test(f.invoice_prefix)) e.invoice_prefix = 'Up to 10 letters or numbers'
     if (!/^[A-Z0-9-]{0,10}$/i.test(f.quote_prefix)) e.quote_prefix = 'Up to 10 letters or numbers'
     if (!/^#[0-9a-f]{6}$/i.test(f.color)) e.color = 'A colour like #0B6E69'
+    const days = validPortalDays(f.portal_link_days)
+    if (portalOn && days === null) e.portal_link_days = 'A whole number of days from 1 to 365'
     setErrs(e)
     if (Object.keys(e).length) return
     save.mutate({
       name: f.name.trim(), ...(f.gstin.trim() ? { gstin: f.gstin.trim().toUpperCase() } : { state_code: f.state_code }), address: f.address.trim(), phone: f.phone ? normPhone(f.phone) : '', email: f.email.trim(),
-      settings: { upi_vpa: f.upi_vpa.trim(), bank: f.bank.trim(), invoice_prefix: f.invoice_prefix.toUpperCase(), quote_prefix: f.quote_prefix.toUpperCase() },
+      settings: { upi_vpa: f.upi_vpa.trim(), bank: f.bank.trim(), invoice_prefix: f.invoice_prefix.toUpperCase(), quote_prefix: f.quote_prefix.toUpperCase(), ...(portalOn && days !== null ? { portal_link_days: days } : {}) },
       branding: { color: f.color, short_name: f.short_name.trim().slice(0, 4), tagline: f.tagline.trim() },
     })
   }
@@ -122,6 +135,7 @@ function BusinessTab() {
           <Field label="Bank (shown on invoices)"><Input value={f.bank} onChange={set('bank')} maxLength={120} /></Field>
           <Field label="Invoice number prefix" error={errs.invoice_prefix}><Input value={f.invoice_prefix} onChange={set('invoice_prefix')} maxLength={10} /></Field>
           <Field label="Quote number prefix" error={errs.quote_prefix}><Input value={f.quote_prefix} onChange={set('quote_prefix')} maxLength={10} /></Field>
+          {portalOn && <Field label="Customer page links work for (days)" error={errs.portal_link_days} hint="1 to 365. After that the customer can ask for a new link."><Input value={f.portal_link_days} onChange={set('portal_link_days')} inputMode="numeric" maxLength={3} /></Field>}
         </div>
         <div className="mt-4"><Button variant="primary" busy={save.isPending} onClick={submit}>Save changes</Button></div>
       </Card>
@@ -353,8 +367,9 @@ function AccountTab() {
   const [again, setAgain] = useState('')
   const [err, setErr] = useState<string | null>(null)
   const change = useMutation({
-    mutationFn: () => api.post('/auth/change-password', { current: cur, new: nw }),
-    onSuccess: () => { setCur(''); setNw(''); setAgain(''); toast('Password changed') }, onError: toastError,
+    mutationFn: () => api.post<SessionAnswer & { ok: boolean }>('/auth/change-password', { current: cur, new: nw }),
+    // Other devices are signed out; this one gets a fresh session (new cookie + CSRF token, or a new desktop token).
+    onSuccess: async (r) => { setCur(''); setNw(''); setAgain(''); await auth.adopt(r); toast('Password changed. Other devices were signed out.') }, onError: toastError,
   })
   return (
     <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">

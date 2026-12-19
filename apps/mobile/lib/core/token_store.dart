@@ -1,5 +1,7 @@
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import 'secure_storage.dart';
+
 /// Where the session token lives. Real app: OS keychain / keystore via
 /// flutter_secure_storage. Never SharedPreferences.
 abstract class TokenStore {
@@ -8,7 +10,7 @@ abstract class TokenStore {
 }
 
 class SecureTokenStore implements TokenStore {
-  SecureTokenStore([FlutterSecureStorage? storage]) : _s = storage ?? const FlutterSecureStorage();
+  SecureTokenStore([FlutterSecureStorage? storage]) : _s = storage ?? appSecureStorage;
   final FlutterSecureStorage _s;
   static const _key = 'dd_session_token';
   String? _cache;

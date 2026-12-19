@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../core/i18n.dart';
 import '../data/local_store.dart';
 import '../state/app_state.dart';
+import '../theme/dukaandesk_theme.dart';
 import '../widgets/common.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -34,6 +35,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
             leading: Avatar(app.userName, size: 40),
             title: Text(s('settings.signed_in_as', {'name': app.userName})),
             subtitle: Text('${app.user['email'] ?? ''} · ${app.tenant['name'] ?? ''}'),
+          ),
+        ),
+        const SizedBox(height: 16),
+        SectionTitle(s('settings.security')),
+        Card(
+          child: ListTile(
+            key: const Key('settings-mfa'),
+            leading: Icon(app.mfaEnabled ? Icons.verified_user : Icons.shield_outlined, color: app.mfaEnabled ? DD.teal : DD.muted),
+            title: Text(s(app.mfaEnabled ? 'settings.mfa_on' : 'settings.mfa_off')),
+            subtitle: Text(s('settings.mfa_note')),
           ),
         ),
         const SizedBox(height: 16),

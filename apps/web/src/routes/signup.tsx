@@ -5,7 +5,7 @@ import { STATE_CODES, isValidGSTIN, stateFromGSTIN } from '@dukaandesk/shared'
 import { AuthLayout } from '~/components/AuthLayout'
 import { Button, Chip, Field, Input, Loading, Notice, Select, cx, ErrorBox } from '~/components/ui'
 import { api, errorMessage, publicApi } from '~/lib/api'
-import { auth } from '~/lib/auth'
+import { auth, type SessionAnswer } from '~/lib/auth'
 import { inr, isEmail, isPhone10, normPhone } from '~/lib/format'
 import { currentLang, useI18n } from '~/lib/i18n'
 
@@ -57,12 +57,13 @@ function Signup() {
     setBusy(true); setErr(null)
     try {
       const gstin = f.gstin.trim().toUpperCase()
-      const r = await api.post<{ token: string }>('/auth/signup', {
+      const r = await api.post<SessionAnswer>('/auth/signup', {
         business: f.business.trim(), name: f.name.trim(), email: f.email.trim().toLowerCase(), phone: f.phone ? normPhone(f.phone) : '',
         password: f.password, industry, state_code: gstin ? stateFromGSTIN(gstin) : f.state_code, gstin, plan, language: currentLang(),
+        ...(auth.mode() === 'cookie' ? { session: 'cookie' } : {}),
       }, { token: 'none' })
       setF((s) => ({ ...s, password: '' }))
-      await auth.setSession(r.token, false)
+      await auth.adopt({ ...r, user: r.user ?? { role: 'owner' } }, false)
       qc.clear()
       setCreated(true)
       setStep(3)

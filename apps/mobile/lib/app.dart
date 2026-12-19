@@ -51,7 +51,22 @@ class _Root extends StatelessWidget {
     if (!app.ready) {
       return const Scaffold(backgroundColor: DD.teal, body: Center(child: CircularProgressIndicator(color: Colors.white)));
     }
-    if (!app.signedIn || app.sessionExpired) return const LoginScreen();
-    return const HomeShell();
+    final Widget screen = (!app.signedIn || app.sessionExpired) ? const LoginScreen() : const HomeShell();
+    if (!app.storageReset) return screen;
+    return Column(children: [
+      Material(
+        color: Theme.of(context).colorScheme.surface,
+        child: SafeArea(
+          bottom: false,
+          child: MaterialBanner(
+            key: const Key('storage-reset'),
+            content: Text(app.strings.t('storage.reset')),
+            leading: const Icon(Icons.warning_amber_rounded, color: DD.warningInk),
+            actions: [TextButton(onPressed: app.dismissStorageReset, child: Text(app.strings.t('action.dismiss')))],
+          ),
+        ),
+      ),
+      Expanded(child: MediaQuery.removePadding(context: context, removeTop: true, child: screen)),
+    ]);
   }
 }

@@ -1090,7 +1090,7 @@ func (s *Server) portalURL(ctx context.Context, contact map[string]any) string {
 
 func (s *Server) portalDays(ctx context.Context, tid string) int {
 	var days int
-	s.DB.QueryRow(ctx, `select coalesce((settings->>'portal_link_days')::int, 30) from tenants where id::text=$1`, tid).Scan(&days)
+	s.DB.QueryRow(ctx, `select case when settings->>'portal_link_days' ~ '^[0-9]{1,3}$' then (settings->>'portal_link_days')::int else 30 end from tenants where id::text=$1`, tid).Scan(&days)
 	if days <= 0 || days > 365 {
 		days = 30
 	}

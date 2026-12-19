@@ -292,6 +292,8 @@ func (rt *router) handle(method, path, feature, summary string, h H, opts ...fun
 	switch ri.Auth {
 	case "user":
 		hf = rt.s.requireUser(feature, ri.Action, hf)
+	case "any":
+		hf = rt.s.requireAnyUser(hf)
 	case "superadmin":
 		hf = rt.s.requireSuperAdmin(hf)
 	}
@@ -299,6 +301,7 @@ func (rt *router) handle(method, path, feature, summary string, h H, opts ...fun
 }
 
 func public(ri *RouteInfo)              { ri.Auth = "public" }
+func anyUser(ri *RouteInfo)             { ri.Auth = "any" } // business users and super-admins
 func superadmin(ri *RouteInfo)          { ri.Auth = "superadmin" }
 func needs(a string) func(*RouteInfo)   { return func(ri *RouteInfo) { ri.Action = a } }
 func body(example any) func(*RouteInfo) { return func(ri *RouteInfo) { ri.Body = example } }
@@ -501,6 +504,30 @@ func (s *Server) requireUser(feature, action string, next http.Handler) http.Han
 	})
 }
 
+// requireAnyUser lets any signed-in person through (with or without a business), for
+// their own account settings.
+func (s *Server) requireAnyUser(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tok, herr := s.credential(r)
+		if herr != nil {
+			writeJSON(w, herr.Status, herr)
+			return
+		}
+		claims, err := auth.Parse(s.Cfg.JWTSecret, tok)
+		if err != nil {
+			writeJSON(w, 401, Err(401, "unauthorized", "Please sign in"))
+			return
+		}
+		c, err := s.loadCtx(r.Context(), claims)
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		c.IP = s.clientIP(r)
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, c)))
+	})
+}
+
 func (s *Server) requireSuperAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tok, herr := s.credential(r)
@@ -509,12 +536,20 @@ func (s *Server) requireSuperAdmin(next http.Handler) http.Handler {
 			return
 		}
 		claims, err := auth.Parse(s.Cfg.JWTSecret, tok)
-		if err != nil || claims.Role != "superadmin" || claims.ImpersonatedBy != "" {
+		if err != nil {
+			writeJSON(w, 401, Err(401, "unauthorized", "Please sign in"))
+			return
+		}
+		if claims.Role != "superadmin" || claims.ImpersonatedBy != "" {
 			writeJSON(w, 403, Forbidden("Super-admin only"))
 			return
 		}
 		c, err := s.loadCtx(r.Context(), claims)
-		if err != nil || c.User.Role != "superadmin" {
+		if err != nil {
+			s.fail(w, r, err)
+			return
+		}
+		if c.User.Role != "superadmin" {
 			writeJSON(w, 403, Forbidden("Super-admin only"))
 			return
 		}

@@ -18,6 +18,12 @@ pub const ALLOWED_ACTIONS: &[&str] = &["create", "update", "delete"];
 pub const MAX_ID_LEN: usize = 128;
 pub const MAX_ROW_BYTES: usize = 512 * 1024;
 pub const MAX_ROWS_PER_PUT: usize = 5_000;
+/// Total JSON size of one `cache_put` call (5,000 rows of 512 KB would be 2.5 GB).
+pub const MAX_PUT_BYTES: usize = 32 * 1024 * 1024;
+/// Total size of queued change data, so 10,000 ops of 512 KB (5 GB) can't fill the disk.
+pub const MAX_OUTBOX_BYTES: i64 = 64 * 1024 * 1024;
+/// Print windows open at once (each holds up to 5 MB of HTML until it closes).
+pub const MAX_OPEN_PRINT_WINDOWS: usize = 4;
 pub const MAX_QUERY_LEN: usize = 200;
 pub const MAX_TOKEN_LEN: usize = 4_096;
 pub const MAX_PRINT_HTML_BYTES: usize = 5 * 1024 * 1024;

@@ -5,7 +5,7 @@ import { api } from '~/lib/api'
 import { auth } from '~/lib/auth'
 import { blockedBy, visibleNav, isOn } from '~/lib/flags'
 import { useI18n, setLanguage, type Lang } from '~/lib/i18n'
-import { signOut, trialDaysLeft, type Me } from '~/lib/session'
+import { exitSupport, signOut, trialDaysLeft, type Me } from '~/lib/session'
 import { desktop, desktopStatus, isTauri } from '~/lib/desktop'
 import { API_BASE } from '~/lib/config'
 import { relTime } from '~/lib/format'
@@ -259,7 +259,12 @@ function ImpersonationBanner({ name, reason }: { name: string; reason: string })
       <Icon name="shield" size={15} />
       <span>You are viewing <b>{name}</b> as support. Reason: {reason}. Every action is logged.</span>
       <button type="button" className="rounded-[6px] bg-white px-3 py-0.5 font-semibold text-[#9B1C57]"
-        onClick={() => { const id = auth.impersonation()?.tenantId; auth.stopImpersonation(); qc.clear(); navigate({ to: id ? '/admin/businesses/$id' : '/admin', params: id ? { id } as any : undefined }) }}>Exit</button>
+        onClick={async () => {
+          // Leave the business pages first (they would otherwise send a super-admin to /admin), then end support.
+          const id = auth.impersonation()?.tenantId
+          await navigate({ to: id ? '/admin/businesses/$id' : '/admin', params: id ? { id } as any : undefined })
+          await exitSupport(qc)
+        }}>Exit</button>
     </div>
   )
 }

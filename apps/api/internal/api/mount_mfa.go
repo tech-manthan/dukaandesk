@@ -204,7 +204,7 @@ func (s *Server) mountMFA(rt *router) {
 		if !viaTicket && r.Header.Get("Authorization") == "" {
 			mode = "cookie"
 		}
-		out, err := s.issueSession(r.Context(), w, u, mode, in.Remember || !viaTicket)
+		out, err := s.issueSession(r.Context(), w, u, mode, in.Remember)
 		if err != nil {
 			return nil, err
 		}
@@ -216,6 +216,7 @@ func (s *Server) mountMFA(rt *router) {
 		var in struct {
 			Password string `json:"password"`
 			Code     string `json:"code"`
+			Remember bool   `json:"remember"`
 		}
 		if err := readJSON(r, &in); err != nil {
 			return nil, err
@@ -223,6 +224,9 @@ func (s *Server) mountMFA(rt *router) {
 		c := C(r)
 		if c.ImpersonatedBy != "" {
 			return nil, Forbidden("Support sessions can't change sign-in settings")
+		}
+		if c.User.Role == "superadmin" {
+			return nil, Forbidden("Super-admins must keep two-factor sign-in on")
 		}
 		if err := s.limited(r, "auth-mfa"); err != nil {
 			return nil, err
@@ -242,9 +246,9 @@ func (s *Server) mountMFA(rt *router) {
 		if r.Header.Get("Authorization") == "" {
 			mode = "cookie"
 		}
-		out, err := s.issueSession(r.Context(), w, c.User, mode, true)
+		out, err := s.issueSession(r.Context(), w, c.User, mode, in.Remember)
 		return withStatus(200, out), err
-	})
+	}, anyUser)
 
 	rt.handle("POST", "/auth/2fa/recovery-codes", "", "Replace your recovery codes (needs a current code)", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var in struct {
@@ -264,7 +268,7 @@ func (s *Server) mountMFA(rt *router) {
 		codes, hashes := auth.RecoveryCodes(10)
 		s.DB.Exec(r.Context(), `update users set recovery_codes=$2 where id=$1`, c.UID(), hashes)
 		return withStatus(200, map[string]any{"recovery_codes": codes}), nil
-	})
+	}, anyUser)
 
 	rt.handle("GET", "/auth/csrf", "", "The CSRF token for this browser's cookie session (call after a page reload)", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		if _, err := r.Cookie(sessionCookie); err != nil {

@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { auth } from '~/lib/auth'
 import { setLanguage, useI18n, type Lang } from '~/lib/i18n'
-import { signOut } from '~/lib/session'
+import { exitSupport, signOut } from '~/lib/session'
 import { Icon, type IconName } from './icons'
 import { loadStrings } from './Providers'
 import { Button, cx, Segmented } from './ui'
@@ -12,6 +12,7 @@ const NAV: Array<{ to: string; label: string; icon: IconName }> = [
   { to: '/admin', label: 'Businesses', icon: 'staff' }, { to: '/admin/flags', label: 'Global switches', icon: 'settings' },
   { to: '/admin/plans', label: 'Plans and billing', icon: 'rupee' }, { to: '/admin/usage', label: 'Usage', icon: 'chart' },
   { to: '/admin/audit', label: 'Audit log', icon: 'shield' }, { to: '/admin/outbox', label: 'Outbox', icon: 'send' },
+  { to: '/admin/security', label: 'My sign-in', icon: 'lock' },
 ]
 
 export function AdminShell({ children }: { children: ReactNode }) {
@@ -43,7 +44,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
             <span>You have <b>{imp.tenantName}</b> open as support. Reason: {imp.reason}</span>
             <span className="flex gap-2">
               <Button small onClick={() => nav({ to: '/dashboard' })}>Go to their dashboard</Button>
-              <Button small onClick={() => { auth.stopImpersonation(); qc.clear() }}>Exit</Button>
+              <Button small onClick={() => { exitSupport(qc) }}>Exit</Button>
             </span>
           </div>
         )}

@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { DocFrame } from '~/components/DocFrame'
 import { PublicLayout, type PublicBusiness } from '~/components/PublicLayout'
 import { Button, Card, Chip, Empty, ErrorBox, Field, Input, Loading, Modal, Notice, StatusChip, Tabs, Textarea, toastError } from '~/components/ui'
-import { isApiError, p, publicApi } from '~/lib/api'
+import { errorMessage, isApiError, p, publicApi } from '~/lib/api'
 import { fmtDate, fmtDateTime, inr } from '~/lib/format'
 import { useI18n } from '~/lib/i18n'
 import { safeHttpUrl, safeUpiUri } from '~/lib/url'
@@ -32,6 +32,21 @@ export function portalDue(docs: Array<Pick<PortalDoc, 'kind' | 'status' | 'total
   return docs.filter((d) => d.kind === 'invoice' && d.status !== 'cancelled').reduce((s, d) => s + Math.max(0, d.total_paise - d.paid_paise), 0)
 }
 
+/** An expired link (410 link_expired): the customer can ask for a new one, which goes to the phone the shop has. */
+function ExpiredLink({ token }: { token: string }) {
+  const ask = useMutation({ mutationFn: () => publicApi.post<{ ok: boolean; message: string }>(p`/portal/${token}/new-link`, {}) })
+  return (
+    <Card>
+      <h1 className="mt-0 text-[20px]">This link has expired</h1>
+      {ask.data ? <Notice tone="green">{ask.data.message || 'If this link was yours, a new one is on its way to your phone.'}</Notice> : (<>
+        <p className="text-muted">For your safety, links to this page stop working after a while. We can send a fresh link to the phone number the shop has for you.</p>
+        {ask.error && <div className="mb-3"><Notice tone="red">{errorMessage(ask.error)}</Notice></div>}
+        <Button variant="primary" busy={ask.isPending} onClick={() => ask.mutate()}>Send me a new link</Button>
+      </>)}
+    </Card>
+  )
+}
+
 function Portal() {
   const { token } = Route.useParams()
   const { t } = useI18n()
@@ -52,7 +67,8 @@ function Portal() {
   if (data.isLoading) return <PublicLayout><Loading /></PublicLayout>
   if (data.error || !data.data) {
     const notFound = isApiError(data.error) && data.error.status === 404
-    return <PublicLayout>{notFound ? <Card><h1 className="mt-0 text-[20px]">This link doesn’t work</h1><p className="mb-0 text-muted">Ask the shop to send you a new link on WhatsApp.</p></Card> : <ErrorBox error={data.error} />}</PublicLayout>
+    const expired = isApiError(data.error) && data.error.status === 410
+    return <PublicLayout>{expired ? <ExpiredLink token={token} /> : notFound ? <Card><h1 className="mt-0 text-[20px]">This link doesn’t work</h1><p className="mb-0 text-muted">Ask the shop to send you a new link on WhatsApp.</p></Card> : <ErrorBox error={data.error} />}</PublicLayout>
   }
   const d = data.data
   const docs = d.documents ?? []

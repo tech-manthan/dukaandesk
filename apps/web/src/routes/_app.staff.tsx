@@ -42,7 +42,7 @@ function StaffPage() {
                   {isOn(me.flags, 'multi_branch') && <td>{bname(s.branch_id)}</td>}
                   <td className="n">{pf?.new_leads ?? '—'}</td>
                   <td className="min-w-[160px]">{pct === null ? <span className="text-muted text-[13px]">No sales target</span> : <><div className="text-[12px]">{pct}% of {inrShort(pf!.target_paise)}</div><Bar value={pf!.won_value_paise} max={pf!.target_paise} /></>}</td>
-                  <td>{s.active ? <Chip tone="green">Active</Chip> : <Chip>Switched off</Chip>}{pf && pf.overdue_tasks > 0 && <Chip tone="red" className="ml-1">{pf.overdue_tasks} overdue</Chip>}</td>
+                  <td>{s.active ? <Chip tone="green">Active</Chip> : <Chip>Switched off</Chip>}{s.mfa_enabled && <Chip tone="teal" className="ml-1" small><span title="Two-factor sign-in is on">2FA</span></Chip>}{pf && pf.overdue_tasks > 0 && <Chip tone="red" className="ml-1">{pf.overdue_tasks} overdue</Chip>}</td>
                   <td className="text-muted">{s.last_login_at ? (Date.now() - new Date(s.last_login_at).getTime() < 86_400_000 ? fmtTime(s.last_login_at) : relTime(s.last_login_at)) : '—'}</td>
                   <td>{canStaff && s.role !== 'owner' && <Button small variant="ghost" onClick={() => setEdit(s)}>Edit</Button>}</td>
                 </tr>

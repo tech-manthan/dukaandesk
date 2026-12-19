@@ -1,6 +1,7 @@
 // Small Node HTTP server for the TanStack Start SSR build (`pnpm build` then `pnpm start`).
 // Serves dist/client as static files and hands everything else to the Start fetch handler.
 import http from 'node:http'
+import { randomBytes } from 'node:crypto'
 import { createReadStream, statSync } from 'node:fs'
 import { extname, join, normalize, resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
@@ -25,20 +26,35 @@ const SECURITY_HEADERS = {
   ...(process.env.HTTPS === '1' ? { 'Strict-Transport-Security': 'max-age=31536000; includeSubDomains' } : {}),
 }
 
+// The renderer reads the page's nonce from this request header (see src/router.tsx).
+const NONCE_HEADER = 'x-dd-csp-nonce'
+export const newNonce = () => randomBytes(16).toString('base64')
+
+/** The router writes this response's nonce on every script it makes (src/router.tsx passes it in).
+ *  If a page comes back with no nonce at all (the framework stopped honouring the option), the nonce is
+ *  put on every <script> tag so the page still hydrates. When the router did its job, script tags
+ *  without the nonce are left alone: they were not written by the router, so they must not run. */
+export function addNonce(html, nonce) {
+  if (html.includes(`nonce="${nonce}"`)) return html
+  return html.replace(/<script\b(?![^>]*\snonce=)/gi, `<script nonce="${nonce}"`)
+}
+
 /** Page-level headers: only the lead-form embed may be framed by other sites; the portal link is a
  *  secret, so it is never cached or sent on as a referrer. */
-function pageHeaders(pathname) {
+function pageHeaders(pathname, nonce) {
   const embed = /^\/f\/[^/]+\/embed\/?$/.test(pathname)
-  // Inline scripts are allowed because the SSR page carries its hydration data inline;
-  // everything else is locked to this site and the API.
+  // Scripts: this site's files, plus the inline hydration scripts of this one response (nonce).
+  // No 'unsafe-inline' and no 'unsafe-eval'. Everything else is locked to this site and the API.
   const csp = [
-    "default-src 'self'", "script-src 'self' 'unsafe-inline'", `connect-src 'self' ${API_ORIGIN}`,
+    "default-src 'self'", `script-src 'self' 'nonce-${nonce}'`, "script-src-attr 'none'", `connect-src 'self' ${API_ORIGIN}`,
     "img-src 'self' data: blob:", "style-src 'self' 'unsafe-inline'", "font-src 'self' data:",
     "frame-src 'self' blob:", "object-src 'none'", "base-uri 'self'", `form-action 'self' ${API_ORIGIN}`,
     `frame-ancestors ${embed ? '*' : "'none'"}`,
   ].join('; ')
   const h = { 'Content-Security-Policy': csp }
   if (!embed) h['X-Frame-Options'] = 'DENY'
+  // Each page carries its own nonce, so pages are never shared from a cache.
+  h['Cache-Control'] = 'private, no-cache'
   if (pathname.startsWith('/portal/')) { h['Referrer-Policy'] = 'no-referrer'; h['Cache-Control'] = 'no-store' }
   return h
 }
@@ -73,15 +89,27 @@ const server = http.createServer(async (req, res) => {
     }
     const headers = new Headers()
     for (const [k, v] of Object.entries(req.headers)) {
+      if (k.toLowerCase() === NONCE_HEADER) continue // only this server sets it
       if (Array.isArray(v)) v.forEach((x) => headers.append(k, x))
       else if (v != null) headers.set(k, v)
     }
+    const nonce = newNonce()
+    headers.set(NONCE_HEADER, nonce)
     const hasBody = req.method !== 'GET' && req.method !== 'HEAD'
     const request = new Request(url, { method: req.method, headers, body: hasBody ? Readable.toWeb(req) : undefined, duplex: 'half' })
     const response = await handler.fetch(request)
     const out = { ...SECURITY_HEADERS }
     response.headers.forEach((v, k) => { out[k] = v })
-    Object.assign(out, pageHeaders(url.pathname))
+    Object.assign(out, pageHeaders(url.pathname, nonce))
+    const isHtml = /^text\/html\b/i.test(response.headers.get('content-type') || '')
+    if (isHtml && response.body) {
+      // HTML is buffered so every inline script (including the ones streamed in late) gets this response's nonce.
+      const html = addNonce(await response.text(), nonce)
+      delete out['content-length']; delete out['transfer-encoding']; delete out['content-encoding']
+      out['Content-Length'] = Buffer.byteLength(html)
+      res.writeHead(response.status, out)
+      return res.end(req.method === 'HEAD' ? undefined : html)
+    }
     res.writeHead(response.status, out)
     if (!response.body || req.method === 'HEAD') return res.end()
     Readable.fromWeb(response.body).pipe(res)

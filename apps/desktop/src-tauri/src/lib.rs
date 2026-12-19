@@ -3,6 +3,7 @@
 //!
 //! Bridge contract: docs/BUILD_BRIEF.md "Desktop bridge contract".
 
+pub mod dbkey;
 pub mod error;
 pub mod print;
 pub mod store;
@@ -10,6 +11,7 @@ pub mod sync;
 pub mod token;
 pub mod validate;
 
+use dbkey::KeyStore;
 use error::{Error, Result};
 use serde::Serialize;
 use serde_json::Value;
@@ -33,6 +35,12 @@ const PRINT_SCHEME: &str = "ddprint";
 pub struct AppState {
     store: Arc<Mutex<Store>>,
     tokens: TokenStore,
+    db_keys: KeyStore,
+    /// The database file (kept here too: the store may be in memory if it failed to open).
+    db_path: std::path::PathBuf,
+    /// Messages for the person about the offline copy (e.g. it had to be reset), added to
+    /// the next sync status `errors` and then dropped.
+    notices: Mutex<Vec<String>>,
     http: reqwest::Client,
     sync_lock: tokio::sync::Mutex<()>,
     online: AtomicBool,
@@ -43,6 +51,24 @@ pub struct AppState {
 impl AppState {
     fn store(&self) -> std::sync::MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn take_notices(&self) -> Vec<String> {
+        std::mem::take(&mut *self.notices.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    /// Sign-out: empty the database, then delete it and its key, and start a new database
+    /// with a new key. The old file can't be decrypted by anyone afterwards.
+    fn wipe_offline_copy(&self) -> Result<()> {
+        let mut guard = self.store();
+        guard.clear_all()?;
+        let old = std::mem::replace(&mut *guard, Store::open_in_memory()?);
+        drop(old); // close the file before deleting it (required on Windows)
+        store::remove_database_files(&self.db_path)?;
+        self.db_keys.delete()?;
+        let (fresh, _) = Store::open_secure(&self.db_path, &self.db_keys)?;
+        *guard = fresh;
+        Ok(())
     }
 
     /// The API base the app last synced with, or the build-time default.
@@ -127,7 +153,12 @@ async fn run_sync(
     source: &'static str,
 ) -> Result<sync::SyncReport> {
     let _guard = state.sync_lock.lock().await;
-    let report = sync::sync(&state.store, &state.http, &base, token).await?;
+    let mut report = sync::sync(&state.store, &state.http, &base, token).await?;
+    let mut notices = state.take_notices();
+    if !notices.is_empty() {
+        notices.append(&mut report.errors);
+        report.errors = notices;
+    }
     state.online.store(report.reached_server, Ordering::Relaxed);
     let (pending, last_sync) = {
         let s = state.store();
@@ -186,7 +217,7 @@ async fn save_token(state: State<'_, AppState>, token: Option<String>) -> Result
             }
             state.tokens.clear()?;
             let _guard = state.sync_lock.lock().await;
-            state.store().clear_all()
+            state.wipe_offline_copy()
         }
     }
 }
@@ -204,13 +235,21 @@ async fn print_html(app: AppHandle, state: State<'_, AppState>, html: String) ->
         return Err(Error::invalid("invoice HTML is too large to print"));
     }
     let clean = print::sanitize_invoice_html(&html);
-    let id = uuid::Uuid::new_v4().simple().to_string();
-    state
-        .print_pages
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .insert(id.clone(), clean);
-    let url = protocol_url(PRINT_SCHEME, &id)?;
+    let id = add_print_page(&state.print_pages, clean)?;
+    let forget = |id: &str| {
+        state
+            .print_pages
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(id);
+    };
+    let url = match protocol_url(PRINT_SCHEME, &id) {
+        Ok(u) => u,
+        Err(e) => {
+            forget(&id);
+            return Err(e);
+        }
+    };
     let label = format!("print-{}", &id[..12]);
     let allowed = url.clone();
     let printed = Arc::new(AtomicBool::new(false));
@@ -227,7 +266,14 @@ async fn print_html(app: AppHandle, state: State<'_, AppState>, html: String) ->
                 start_print(w);
             }
         })
-        .build()?;
+        .build();
+    let window = match window {
+        Ok(w) => w,
+        Err(e) => {
+            forget(&id);
+            return Err(e.into());
+        }
+    };
 
     let app2 = app.clone();
     window.on_window_event(move |e| {
@@ -241,6 +287,20 @@ async fn print_html(app: AppHandle, state: State<'_, AppState>, html: String) ->
         }
     });
     Ok(())
+}
+
+/// Keep a print page in memory under a random id until its window closes. Refuses when
+/// too many print windows are open, so a looping page can't pile up windows and memory.
+fn add_print_page(pages: &Mutex<HashMap<String, String>>, html: String) -> Result<String> {
+    let mut pages = pages.lock().unwrap_or_else(|p| p.into_inner());
+    if pages.len() >= validate::MAX_OPEN_PRINT_WINDOWS {
+        return Err(Error::invalid(
+            "too many print windows are open; close one and try again",
+        ));
+    }
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    pages.insert(id.clone(), html);
+    Ok(id)
 }
 
 /// Linux: run WebKitGTK's print dialog ourselves so the window can close when the job
@@ -558,6 +618,24 @@ fn start_background_sync(app: AppHandle) {
 // Entry point
 // ---------------------------------------------------------------------------------------
 
+/// Open the encrypted offline copy. Never fails: if the file can't be opened at all (disk
+/// error, keychain not answering), the app runs with an in-memory copy for this session and
+/// says so in the next sync status.
+fn open_store(path: &std::path::Path, keys: &KeyStore) -> (Store, Vec<String>) {
+    match Store::open_secure(path, keys) {
+        Ok((store, report)) => (store, report.notice().into_iter().collect()),
+        Err(e) => {
+            let msg = format!(
+                "The offline copy could not be opened ({e}); working without it until DukaanDesk is restarted."
+            );
+            match Store::open_in_memory() {
+                Ok(s) => (s, vec![msg]),
+                Err(e2) => panic!("could not open any local database: {e2}"),
+            }
+        }
+    }
+}
+
 /// Start the app. `main.rs` passes `tauri::generate_context!()` so the library (and its
 /// unit tests) builds without the web app's `dist-spa` being present.
 pub fn run(context: tauri::Context<tauri::Wry>) {
@@ -569,10 +647,23 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
-            let store = Store::open(&data_dir.join("dukaandesk.db"))?;
+            // Only this user may list or open the app's files (encrypted database, and the
+            // token file if there is no keychain). Windows: per-user AppData ACLs.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&data_dir, std::fs::Permissions::from_mode(0o700));
+            }
+            // The fallback key file lives apart from the database (config dir, own folder).
+            let db_keys = KeyStore::new(app.path().app_config_dir()?.join("keys"));
+            let db_path = data_dir.join("dukaandesk.db");
+            let (store, notices) = open_store(&db_path, &db_keys);
             app.manage(AppState {
                 store: Arc::new(Mutex::new(store)),
                 tokens: TokenStore::new(data_dir),
+                db_keys,
+                db_path,
+                notices: Mutex::new(notices),
                 http: sync::http_client(),
                 sync_lock: tokio::sync::Mutex::new(()),
                 online: AtomicBool::new(false),
@@ -600,6 +691,93 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_state(dir: &std::path::Path) -> AppState {
+        let db_keys = KeyStore::file_only(dir.join("keys"));
+        let db_path = dir.join("data").join("dukaandesk.db");
+        let (store, notices) = open_store(&db_path, &db_keys);
+        AppState {
+            store: Arc::new(Mutex::new(store)),
+            tokens: TokenStore::file_only(dir.join("data")),
+            db_keys,
+            db_path,
+            notices: Mutex::new(notices),
+            http: sync::http_client(),
+            sync_lock: tokio::sync::Mutex::new(()),
+            online: AtomicBool::new(false),
+            allowed_origins: vec![],
+            print_pages: Mutex::new(HashMap::new()),
+        }
+    }
+
+    #[test]
+    fn print_pages_are_capped() {
+        let pages = Mutex::new(HashMap::new());
+        let ids: Vec<String> = (0..validate::MAX_OPEN_PRINT_WINDOWS)
+            .map(|_| add_print_page(&pages, "<p>x</p>".into()).unwrap())
+            .collect();
+        assert!(ids
+            .iter()
+            .all(|id| id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit())));
+        assert!(add_print_page(&pages, "<p>y</p>".into()).is_err());
+        pages.lock().unwrap().remove(&ids[0]);
+        assert!(add_print_page(&pages, "<p>z</p>".into()).is_ok());
+    }
+
+    #[test]
+    fn sign_out_wipes_database_and_rotates_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        assert!(state.take_notices().is_empty());
+        let key_before = state.db_keys.candidates().unwrap().keys;
+        assert_eq!(key_before.len(), 1);
+        state
+            .store()
+            .cache_put("contacts", &[serde_json::json!({"id": "c1", "name": "x"})])
+            .unwrap();
+        // An older set-aside copy, encrypted with a key that is about to be deleted.
+        let aside = dir
+            .path()
+            .join("data")
+            .join("dukaandesk.db.unreadable-20261201T000000.000Z");
+        std::fs::write(&aside, b"old").unwrap();
+        let old_bytes = std::fs::read(&state.db_path).unwrap();
+
+        state.wipe_offline_copy().unwrap();
+
+        let key_after = state.db_keys.candidates().unwrap().keys;
+        assert_eq!(key_after.len(), 1);
+        assert_ne!(key_after, key_before, "a new key after sign-out");
+        assert!(!aside.exists());
+        assert_eq!(state.store().cache_count("contacts").unwrap(), 0);
+        assert_eq!(state.store().path(), Some(state.db_path.as_path()));
+        // The old key no longer opens what's on disk, and the old bytes are gone.
+        assert!(Store::open(&state.db_path, &key_before[0]).is_err());
+        assert_ne!(std::fs::read(&state.db_path).unwrap(), old_bytes);
+        // The new database works and persists with the new key.
+        state
+            .store()
+            .cache_put("deals", &[serde_json::json!({"id": "d1"})])
+            .unwrap();
+        drop(state);
+        let again = test_state(dir.path());
+        assert!(again.take_notices().is_empty());
+        assert_eq!(again.store().cache_count("deals").unwrap(), 1);
+    }
+
+    #[test]
+    fn unreadable_database_notice_reaches_sync_status() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(test_state(dir.path()));
+        KeyStore::file_only(dir.path().join("keys"))
+            .delete()
+            .unwrap();
+        let state = test_state(dir.path());
+        let notices = state.take_notices();
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].contains("were lost"));
+        assert!(state.take_notices().is_empty(), "shown once");
+    }
 
     #[test]
     fn main_window_navigation() {

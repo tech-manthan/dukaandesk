@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Data Protection: the app's files are encrypted by iOS until the phone has been
+	     unlocked once after a restart. Not NSFileProtectionComplete: the database must stay
+	     writable when the screen locks during a sync. AppDelegate.swift also sets this class
+	     on the database file itself. -->
+	<key>com.apple.developer.default-data-protection</key>
+	<string>NSFileProtectionCompleteUntilFirstUserAuthentication</string>
+</dict>
+</plist>

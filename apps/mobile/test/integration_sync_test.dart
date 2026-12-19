@@ -22,8 +22,10 @@ void main() {
     final login = ApiClient(baseUrl: _base, client: client);
     final res = await login.post('/auth/login', {'email': 'rahul@gupta.demo', 'password': 'demo12345'});
     final token = (res as Map)['token'] as String;
+    final userId = (res['user'] as Map)['id'] as String;
 
     final db = await LocalDb.open(factory: databaseFactoryFfi, path: inMemoryDatabasePath, singleInstance: false);
+    db.currentUserId = userId; // ops are stamped with, and only sent for, the signed-in user
     final api = ApiClient(baseUrl: _base, client: client, tokenGetter: () async => token);
     final store = LocalStore(db);
     final sync = SyncService(store: store, api: api, autoRetry: false);

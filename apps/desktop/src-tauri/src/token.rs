@@ -114,6 +114,13 @@ impl TokenStore {
                 opts.mode(0o600);
             }
             let mut f = opts.open(&tmp)?;
+            // `mode` only applies when the file is created: a leftover tmp file from a crash
+            // (or one planted with wider permissions) must not keep them.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            }
             f.write_all(token.as_bytes())?;
             f.sync_all()?;
         }
@@ -144,6 +151,21 @@ mod tests {
         ts.save(None).unwrap();
         assert_eq!(ts.load().unwrap(), None);
         ts.clear().unwrap(); // clearing twice is fine
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn leftover_tmp_file_does_not_widen_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ts = TokenStore::file_only(dir.path().to_path_buf());
+        let tmp = dir.path().join(format!("{FILE_NAME}.tmp"));
+        std::fs::write(&tmp, "old").unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+        ts.save(Some("tok-xyz")).unwrap();
+        let mode = std::fs::metadata(ts.file()).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(ts.load().unwrap().as_deref(), Some("tok-xyz"));
     }
 
     #[test]

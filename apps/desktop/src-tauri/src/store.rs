@@ -1,18 +1,25 @@
 //! SQLite offline store: a cache of server rows, an outbox of offline changes, and a small
 //! key/value `meta` table (last_sync, api_base).
 //!
+//! The database file is encrypted with SQLCipher (AES-256, SQLCipher 4 defaults, HMAC per
+//! page) using a random 256-bit key from [`crate::dbkey`]. [`Store::open_secure`] handles
+//! first run, an older plaintext file (encrypted in place, plaintext overwritten), and a
+//! file that can no longer be decrypted (set aside, start empty).
+//!
 //! All SQL uses bound parameters; entity names are checked against the allow-list before
 //! they reach any query.
 
+use crate::dbkey::{DbKey, KeyStore};
 use crate::error::{Error, Result};
 use crate::validate::{
-    self, validate_action, validate_entity, validate_id, MAX_PENDING_OPS, MAX_QUERY_LEN,
-    MAX_ROWS_PER_PUT, MAX_ROW_BYTES,
+    self, validate_action, validate_entity, validate_id, MAX_OUTBOX_BYTES, MAX_PENDING_OPS,
+    MAX_PUT_BYTES, MAX_QUERY_LEN, MAX_ROWS_PER_PUT, MAX_ROW_BYTES,
 };
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, ErrorCode, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::path::Path;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS cache (
@@ -72,6 +79,294 @@ pub struct OutboxOp {
 
 pub struct Store {
     conn: Connection,
+    /// The database file (None for in-memory stores).
+    path: Option<PathBuf>,
+}
+
+/// What [`Store::open_secure`] had to do.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct OpenReport {
+    /// No database existed; a new key and an empty database were made.
+    pub created: bool,
+    /// An older unencrypted database was encrypted; its rows were kept.
+    pub migrated_plaintext: bool,
+    /// The file couldn't be decrypted (key missing or wrong) and was moved here.
+    pub set_aside: Option<PathBuf>,
+}
+
+impl OpenReport {
+    /// A message for the person, shown in the next sync status `errors`.
+    pub fn notice(&self) -> Option<String> {
+        self.set_aside.as_ref().map(|_| {
+            "The offline copy on this computer could not be unlocked (its key was missing or \
+             wrong), so it was set aside and a new one was started. Changes made offline that \
+             had not synced yet were lost; everything else downloads again with this sync."
+                .to_string()
+        })
+    }
+}
+
+/// First 16 bytes of every unencrypted SQLite 3 file.
+pub const PLAINTEXT_HEADER: &[u8; 16] = b"SQLite format 3\0";
+
+#[derive(Debug, PartialEq, Eq)]
+enum FileKind {
+    Missing,
+    Empty,
+    Plaintext,
+    /// Encrypted (or not a database at all): only a key can tell.
+    Opaque,
+}
+
+fn file_kind(path: &Path) -> Result<FileKind> {
+    let mut f = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(FileKind::Missing),
+        Err(e) => return Err(e.into()),
+    };
+    let mut head = [0u8; 16];
+    let mut n = 0;
+    while n < head.len() {
+        match f.read(&mut head[n..])? {
+            0 => break,
+            k => n += k,
+        }
+    }
+    Ok(match n {
+        0 => FileKind::Empty,
+        16 if &head == PLAINTEXT_HEADER => FileKind::Plaintext,
+        _ => FileKind::Opaque,
+    })
+}
+
+/// `<db><suffix>` next to the database, e.g. `dukaandesk.db-wal`.
+fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut s = path.as_os_str().to_os_string();
+    s.push(suffix);
+    PathBuf::from(s)
+}
+
+/// SQLite's own companion files for a database.
+const COMPANIONS: &[&str] = &["-wal", "-shm", "-journal"];
+
+/// Overwrite a file's bytes with zeros and flush them (best effort against recovery from
+/// free space; SSD wear levelling and copy-on-write file systems can still keep old blocks).
+pub fn overwrite_file(path: &Path) -> std::io::Result<()> {
+    let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
+    let len = f.metadata()?.len();
+    let zeros = vec![0u8; 64 * 1024];
+    let mut left = len;
+    while left > 0 {
+        let n = left.min(zeros.len() as u64) as usize;
+        f.write_all(&zeros[..n])?;
+        left -= n as u64;
+    }
+    f.sync_all()
+}
+
+fn remove_if_exists(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Overwrite then remove (for files that hold plaintext).
+fn shred(path: &Path) -> Result<()> {
+    if path.exists() {
+        overwrite_file(path)?;
+    }
+    remove_if_exists(path)
+}
+
+fn path_str(path: &Path) -> Result<&str> {
+    path.to_str()
+        .ok_or_else(|| Error::invalid("the app data folder path is not valid UTF-8"))
+}
+
+fn is_undecryptable(e: &rusqlite::Error) -> bool {
+    matches!(
+        e.sqlite_error_code(),
+        Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt)
+    )
+}
+
+/// Open `path` and unlock it with `key`. `Ok(None)` means the key doesn't decrypt it.
+fn open_keyed(path: &Path, key: &DbKey) -> Result<Option<Connection>> {
+    let conn = Connection::open(path)?;
+    // Hex digits only, so building the statement can't inject anything; the string is
+    // wiped after use.
+    let mut sql = zeroize::Zeroizing::new(String::with_capacity(80));
+    sql.push_str("PRAGMA key = \"");
+    sql.push_str(&key.sql_literal());
+    sql.push_str("\";");
+    conn.execute_batch(&sql)?;
+    drop(sql);
+    // A build without SQLCipher would ignore PRAGMA key and write plaintext: refuse.
+    let cipher: Option<String> = conn
+        .query_row("PRAGMA cipher_version", [], |r| r.get(0))
+        .optional()?;
+    if cipher.map(|v| v.is_empty()).unwrap_or(true) {
+        return Err(Error::invalid(
+            "this build has no database encryption (SQLCipher missing)",
+        ));
+    }
+    match conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+        r.get::<_, i64>(0)
+    }) {
+        Ok(_) => {}
+        Err(e) if is_undecryptable(&e) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    }
+    conn.pragma_update(None, "secure_delete", "ON")?;
+    Ok(Some(conn))
+}
+
+/// Row counts of every table, to check an export copied everything.
+fn table_counts(conn: &Connection, schema: &str) -> Result<Vec<(String, i64)>> {
+    let mut names: Vec<String> = {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT name FROM {schema}.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        ))?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.collect::<std::result::Result<_, _>>()?
+    };
+    names.sort();
+    let mut out = Vec::with_capacity(names.len());
+    for name in names {
+        // Table names come from sqlite_master; quote them as identifiers.
+        let quoted = format!("\"{}\"", name.replace('"', "\"\""));
+        let n: i64 = conn.query_row(
+            &format!("SELECT count(*) FROM {schema}.{quoted}"),
+            [],
+            |r| r.get(0),
+        )?;
+        out.push((name, n));
+    }
+    Ok(out)
+}
+
+/// Encrypt an unencrypted database file in place, keeping every table (outbox, cache,
+/// meta). The encrypted copy is written and checked next to it, then swapped in with
+/// renames, and the plaintext is overwritten before it is removed.
+fn migrate_plaintext(path: &Path, key: &DbKey) -> Result<()> {
+    let tmp = sidecar(path, ".encrypting");
+    let old = sidecar(path, ".plaintext-old");
+    remove_if_exists(&tmp)?;
+    for c in COMPANIONS {
+        remove_if_exists(&sidecar(&tmp, c))?;
+    }
+    let counts = {
+        let src = Connection::open(path)?;
+        src.busy_timeout(std::time::Duration::from_secs(5))?;
+        // Fold any WAL back into the main file so nothing plaintext stays in a -wal.
+        src.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        src.pragma_update(None, "journal_mode", "DELETE")?;
+        src.execute(
+            "ATTACH DATABASE ?1 AS enc KEY ?2",
+            params![path_str(&tmp)?, key.sql_literal().as_str()],
+        )?;
+        src.query_row("SELECT sqlcipher_export('enc')", [], |_| Ok(()))?;
+        let counts = table_counts(&src, "main")?;
+        let copied = table_counts(&src, "enc")?;
+        src.execute_batch("DETACH DATABASE enc")?;
+        if counts != copied {
+            return Err(Error::invalid(
+                "encrypting the offline copy did not copy every row; left it unchanged",
+            ));
+        }
+        counts
+    };
+    // Check the new file really is encrypted and opens with the key.
+    if file_kind(&tmp)? != FileKind::Opaque {
+        return Err(Error::invalid(
+            "the encrypted offline copy was not encrypted",
+        ));
+    }
+    {
+        let conn = open_keyed(&tmp, key)?
+            .ok_or_else(|| Error::invalid("the encrypted offline copy did not open"))?;
+        if table_counts(&conn, "main")? != counts {
+            return Err(Error::invalid("the encrypted offline copy is incomplete"));
+        }
+    }
+    std::fs::File::open(&tmp)?.sync_all()?;
+    // Leftover plaintext journals (normally gone after the checkpoint and close).
+    for c in COMPANIONS {
+        shred(&sidecar(path, c))?;
+    }
+    std::fs::rename(path, &old)?;
+    std::fs::rename(&tmp, path)?;
+    if let Some(dir) = path.parent() {
+        crate::dbkey::sync_dir(dir);
+    }
+    shred(&old)
+}
+
+/// Finish (or undo) a migration that a crash or power cut interrupted.
+fn finish_interrupted_migration(path: &Path) -> Result<()> {
+    let tmp = sidecar(path, ".encrypting");
+    let old = sidecar(path, ".plaintext-old");
+    if old.exists() {
+        if !path.exists() {
+            if file_kind(&tmp)? == FileKind::Opaque {
+                // Crashed between the two renames: the encrypted copy was already checked.
+                std::fs::rename(&tmp, path)?;
+            } else {
+                // Put the plaintext back; it is encrypted again below.
+                std::fs::rename(&old, path)?;
+            }
+        }
+        // `path` now holds the encrypted copy (or the restored plaintext, then `old` is gone).
+        shred(&old)?;
+    }
+    remove_if_exists(&tmp)?;
+    for c in COMPANIONS {
+        remove_if_exists(&sidecar(&tmp, c))?;
+    }
+    Ok(())
+}
+
+/// Move an undecryptable database (and its WAL) aside as `<db>.unreadable-<timestamp>`.
+/// It stays encrypted, so keeping it leaks nothing; sign-out removes it.
+fn set_aside(path: &Path) -> Result<PathBuf> {
+    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%.3fZ").to_string();
+    let aside = sidecar(path, &format!(".unreadable-{stamp}"));
+    std::fs::rename(path, &aside)?;
+    for c in COMPANIONS {
+        let from = sidecar(path, c);
+        if from.exists() {
+            std::fs::rename(&from, sidecar(&aside, c))?;
+        }
+    }
+    Ok(aside)
+}
+
+/// Delete the database file, its companions, and any set-aside copies (sign-out). The files
+/// are encrypted and their key is deleted too, so they are removed without overwriting.
+pub fn remove_database_files(path: &Path) -> Result<()> {
+    remove_if_exists(path)?;
+    for c in COMPANIONS {
+        remove_if_exists(&sidecar(path, c))?;
+    }
+    for s in [".encrypting", ".plaintext-old"] {
+        shred(&sidecar(path, s))?;
+    }
+    if let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) {
+        let prefix = format!("{name}.unreadable-");
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for e in entries.flatten() {
+                if e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with(&prefix))
+                {
+                    remove_if_exists(&e.path())?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn now_rfc3339() -> String {
@@ -94,24 +389,85 @@ fn row_updated_at(row: &Value) -> Option<String> {
 }
 
 impl Store {
-    pub fn open(path: &Path) -> Result<Self> {
+    /// Open the encrypted database at `path` with exactly this key. Fails (without touching
+    /// the file) if the key doesn't decrypt it.
+    pub fn open(path: &Path, key: &DbKey) -> Result<Self> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let conn = Connection::open(path)?;
+        let conn = open_keyed(path, key)?
+            .ok_or_else(|| Error::invalid("the offline copy can't be unlocked with this key"))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
-        Self::init(conn)
+        Self::init(conn, Some(path.to_path_buf()))
+    }
+
+    /// Open the app's database, making or finding its key in `keys`:
+    /// - no database yet: new random key, new encrypted database;
+    /// - an older unencrypted database: encrypted with a new key, rows kept, plaintext
+    ///   overwritten and removed;
+    /// - a database no known key decrypts: moved aside, new empty database (see
+    ///   [`OpenReport::notice`]).
+    pub fn open_secure(path: &Path, keys: &KeyStore) -> Result<(Self, OpenReport)> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        finish_interrupted_migration(path)?;
+        let mut report = OpenReport::default();
+        let found = keys.candidates()?;
+        let kind = file_kind(path)?;
+        if kind == FileKind::Opaque {
+            if found.keys.is_empty() && found.keychain_failed {
+                // Most likely a locked or not-yet-started keychain, not a lost key: leave
+                // the file alone so the next start can open it.
+                return Err(Error::Token(
+                    "the system keychain did not answer, so the offline copy stays locked \
+                     until DukaanDesk is restarted"
+                        .into(),
+                ));
+            }
+            for key in &found.keys {
+                if let Some(conn) = open_keyed(path, key)? {
+                    drop(conn);
+                    // Keep the key that worked as the saved one (moves a file copy into
+                    // the credential store when that works again). It is already saved
+                    // somewhere, so a failure here must not stop the app opening.
+                    let _ = keys.save(key);
+                    return Ok((Self::open(path, key)?, report));
+                }
+            }
+            report.set_aside = Some(set_aside(path)?);
+        }
+        let key = match found.keys.into_iter().next() {
+            Some(k) => k,
+            None => DbKey::generate()?,
+        };
+        // Save the key before any data depends on it.
+        keys.save(&key)?;
+        match kind {
+            FileKind::Missing => report.created = true,
+            FileKind::Plaintext => {
+                migrate_plaintext(path, &key)?;
+                report.migrated_plaintext = true;
+            }
+            FileKind::Empty | FileKind::Opaque => {}
+        }
+        Ok((Self::open(path, &key)?, report))
     }
 
     pub fn open_in_memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, None)
     }
 
-    fn init(conn: Connection) -> Result<Self> {
+    fn init(conn: Connection, path: Option<PathBuf>) -> Result<Self> {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.execute_batch(SCHEMA)?;
-        Ok(Store { conn })
+        Ok(Store { conn, path })
+    }
+
+    /// The database file, if this store has one.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     // ---------- cache ----------
@@ -126,6 +482,7 @@ impl Store {
             )));
         }
         let mut prepared = Vec::with_capacity(rows.len());
+        let mut total = 0usize;
         for (i, row) in rows.iter().enumerate() {
             if !row.is_object() {
                 return Err(Error::invalid(format!("row {i} is not an object")));
@@ -135,6 +492,13 @@ impl Store {
             let text = serde_json::to_string(row)?;
             if text.len() > MAX_ROW_BYTES {
                 return Err(Error::invalid(format!("row {i} is too large")));
+            }
+            total += text.len();
+            if total > MAX_PUT_BYTES {
+                return Err(Error::invalid(format!(
+                    "at most {} MB per call; send the rows in smaller batches",
+                    MAX_PUT_BYTES / (1024 * 1024)
+                )));
             }
             let updated = row_updated_at(row).unwrap_or_else(now_rfc3339);
             prepared.push((id, text, updated));
@@ -263,6 +627,16 @@ impl Store {
         }
         let now = now_rfc3339();
         let data_text = serde_json::to_string(&op.data)?;
+        let queued: i64 = self.conn.query_row(
+            "SELECT coalesce(sum(length(CAST(data AS BLOB))), 0) FROM outbox",
+            [],
+            |r| r.get(0),
+        )?;
+        if queued + data_text.len() as i64 > MAX_OUTBOX_BYTES {
+            return Err(Error::invalid(
+                "too much data is already waiting to sync; connect to sync it first",
+            ));
+        }
         let tx = self.conn.transaction()?;
         let inserted = tx.execute(
             "INSERT OR IGNORE INTO outbox(op_id, entity, action, id, data, created_at, attempts)
@@ -488,6 +862,296 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// An unencrypted database, as versions before SQLCipher wrote it.
+    fn open_plaintext(path: &Path) -> Store {
+        let conn = Connection::open(path).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        Store::init(conn, Some(path.to_path_buf())).unwrap()
+    }
+
+    fn head16(path: &Path) -> Vec<u8> {
+        std::fs::read(path).unwrap().into_iter().take(16).collect()
+    }
+
+    /// Every file in `dir` whose bytes contain `needle`.
+    fn files_containing(dir: &Path, needle: &str) -> Vec<PathBuf> {
+        let mut hits = Vec::new();
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                hits.extend(files_containing(&p, needle));
+            } else if let Ok(bytes) = std::fs::read(&p) {
+                if bytes.windows(needle.len()).any(|w| w == needle.as_bytes()) {
+                    hits.push(p);
+                }
+            }
+        }
+        hits
+    }
+
+    fn fill(s: &mut Store) {
+        s.cache_put(
+            "contacts",
+            &[json!({"id": "c1", "name": "Ravi Sharma SECRETNAME", "phone": "98260 11111"})],
+        )
+        .unwrap();
+        s.queue_op(op(
+            "op-1",
+            "khata",
+            "create",
+            None,
+            json!({"id": "k1", "note": "udhaar SECRETNOTE", "amount_paise": 50000}),
+        ))
+        .unwrap();
+        s.op_failed("op-1", "phone is required").unwrap();
+        s.meta_set(META_LAST_SYNC, Some("2026-12-18T10:00:00Z"))
+            .unwrap();
+    }
+
+    fn check_filled(s: &Store) {
+        assert_eq!(
+            s.cache_get("contacts", "c1").unwrap().unwrap()["name"],
+            "Ravi Sharma SECRETNAME"
+        );
+        assert!(s.cache_get("khata", "k1").unwrap().is_some());
+        let out = s.outbox_all().unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].op.op_id, "op-1");
+        assert_eq!(out[0].attempts, 1);
+        assert_eq!(out[0].last_error.as_deref(), Some("phone is required"));
+        assert_eq!(
+            s.meta_get(META_LAST_SYNC).unwrap().as_deref(),
+            Some("2026-12-18T10:00:00Z")
+        );
+    }
+
+    #[test]
+    fn encrypted_at_rest_and_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data").join("dukaandesk.db");
+        let keys = KeyStore::file_only(dir.path().join("keys"));
+        {
+            let (mut s, report) = Store::open_secure(&path, &keys).unwrap();
+            assert!(report.created);
+            assert_eq!(report.notice(), None);
+            fill(&mut s);
+            let cipher: String = s
+                .conn
+                .query_row("PRAGMA cipher_version", [], |r| r.get(0))
+                .unwrap();
+            assert!(!cipher.is_empty());
+            let secure: i64 = s
+                .conn
+                .query_row("PRAGMA secure_delete", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(secure, 1);
+            // While open (data still in the WAL), nothing readable on disk either.
+            assert!(files_containing(dir.path(), "SECRETNAME").is_empty());
+        }
+        assert_eq!(std::fs::metadata(&path).unwrap().len() % 4096, 0);
+        assert_ne!(head16(&path), PLAINTEXT_HEADER.to_vec());
+        assert!(files_containing(dir.path(), "SECRETNAME").is_empty());
+        assert!(files_containing(dir.path(), "SECRETNOTE").is_empty());
+        assert!(files_containing(dir.path(), "SQLite format 3").is_empty());
+        // The key file is separate from the database folder.
+        assert!(keys.file().exists());
+        assert!(!dir.path().join("data").join("database.key").exists());
+
+        let (s, report) = Store::open_secure(&path, &keys).unwrap();
+        assert_eq!(report, OpenReport::default());
+        check_filled(&s);
+    }
+
+    #[test]
+    fn wrong_key_fails_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dukaandesk.db");
+        let right = DbKey::from_bytes([7u8; 32]);
+        {
+            let mut s = Store::open(&path, &right).unwrap();
+            fill(&mut s);
+        }
+        let before = std::fs::read(&path).unwrap();
+        let wrong = DbKey::from_bytes([8u8; 32]);
+        let err = Store::open(&path, &wrong)
+            .err()
+            .expect("wrong key must fail");
+        let msg = err.to_string();
+        assert!(msg.contains("can't be unlocked"), "{msg}");
+        assert!(!msg.contains(&*wrong.to_hex()) && !msg.contains(&*right.to_hex()));
+        assert_eq!(std::fs::read(&path).unwrap(), before, "file left untouched");
+        // No key at all: SQLite can't read it either.
+        let plain = Connection::open(&path).unwrap();
+        let e = plain
+            .query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap_err();
+        assert_eq!(e.sqlite_error_code(), Some(ErrorCode::NotADatabase));
+        drop(plain);
+        check_filled(&Store::open(&path, &right).unwrap());
+    }
+
+    #[test]
+    fn plaintext_database_is_migrated_and_shredded() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let path = data.join("dukaandesk.db");
+        let keys = KeyStore::file_only(dir.path().join("keys"));
+        {
+            // Copy the files while the old app still has them open, as if it was killed:
+            // part of the data is only in the (plaintext) WAL.
+            let old = dir.path().join("old.db");
+            let mut s = open_plaintext(&old);
+            fill(&mut s);
+            s.cache_put("deals", &[json!({"id": "d1", "title": "WALONLY deal"})])
+                .unwrap();
+            std::fs::copy(&old, &path).unwrap();
+            std::fs::copy(sidecar(&old, "-wal"), sidecar(&path, "-wal")).unwrap();
+        }
+        assert!(!files_containing(&data, "WALONLY").is_empty());
+        assert_eq!(head16(&path), PLAINTEXT_HEADER.to_vec());
+        assert!(!files_containing(&data, "SECRETNAME").is_empty());
+
+        let (s, report) = Store::open_secure(&path, &keys).unwrap();
+        assert!(report.migrated_plaintext);
+        assert_eq!(report.set_aside, None);
+        check_filled(&s);
+        assert_eq!(
+            s.cache_get("deals", "d1").unwrap().unwrap()["title"],
+            "WALONLY deal"
+        );
+        drop(s);
+
+        assert_ne!(head16(&path), PLAINTEXT_HEADER.to_vec());
+        for needle in ["SECRETNAME", "SECRETNOTE", "WALONLY", "SQLite format 3"] {
+            assert!(
+                files_containing(&data, needle).is_empty(),
+                "{needle} left in plaintext"
+            );
+        }
+        let names: Vec<String> = std::fs::read_dir(&data)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            names
+                .iter()
+                .all(|n| !n.contains("plaintext") && !n.contains("encrypting")),
+            "{names:?}"
+        );
+        // And it opens again normally.
+        check_filled(&Store::open_secure(&path, &keys).unwrap().0);
+    }
+
+    #[test]
+    fn interrupted_migration_is_finished() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dukaandesk.db");
+        let keys = KeyStore::file_only(dir.path().join("keys"));
+
+        // Crash after the plaintext was renamed aside but before the encrypted copy existed.
+        {
+            fill(&mut open_plaintext(&path));
+        }
+        std::fs::rename(&path, sidecar(&path, ".plaintext-old")).unwrap();
+        let (s, report) = Store::open_secure(&path, &keys).unwrap();
+        assert!(report.migrated_plaintext);
+        check_filled(&s);
+        drop(s);
+        assert!(!sidecar(&path, ".plaintext-old").exists());
+
+        // Crash between the two renames: the checked encrypted copy is used.
+        let key = keys.candidates().unwrap().keys.remove(0);
+        std::fs::rename(&path, sidecar(&path, ".encrypting")).unwrap();
+        {
+            let mut p = open_plaintext(&sidecar(&path, ".plaintext-old"));
+            p.cache_put("contacts", &[json!({"id": "c9", "name": "OLDPLAIN"})])
+                .unwrap();
+        }
+        let (s, report) = Store::open_secure(&path, &keys).unwrap();
+        assert_eq!(report, OpenReport::default());
+        check_filled(&s);
+        assert!(s.cache_get("contacts", "c9").unwrap().is_none());
+        drop(s);
+        assert!(!sidecar(&path, ".plaintext-old").exists());
+        assert!(!sidecar(&path, ".encrypting").exists());
+        assert!(files_containing(dir.path(), "OLDPLAIN").is_empty());
+        drop(key);
+    }
+
+    #[test]
+    fn lost_or_wrong_key_sets_the_file_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dukaandesk.db");
+        let keys = KeyStore::file_only(dir.path().join("keys"));
+        {
+            fill(&mut Store::open_secure(&path, &keys).unwrap().0);
+        }
+        // Key lost.
+        keys.delete().unwrap();
+        let (mut s, report) = Store::open_secure(&path, &keys).unwrap();
+        let aside = report.set_aside.clone().expect("set aside");
+        assert!(aside
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("dukaandesk.db.unreadable-"));
+        assert!(aside.exists());
+        assert_ne!(head16(&aside), PLAINTEXT_HEADER.to_vec());
+        let notice = report.notice().unwrap();
+        assert!(notice.contains("had not synced yet were lost"), "{notice}");
+        assert_eq!(s.pending_count().unwrap(), 0);
+        assert!(s.cache_list("contacts", None).unwrap().is_empty());
+        s.cache_put("contacts", &[json!({"id": "n1"})]).unwrap();
+        drop(s);
+        // A new key was saved and works next time.
+        let (s, report) = Store::open_secure(&path, &keys).unwrap();
+        assert_eq!(report, OpenReport::default());
+        assert_eq!(s.cache_count("contacts").unwrap(), 1);
+        drop(s);
+
+        // Wrong key (e.g. the key file replaced).
+        keys.save(&DbKey::generate().unwrap()).unwrap();
+        let (s, report) = Store::open_secure(&path, &keys).unwrap();
+        assert!(report.set_aside.is_some());
+        assert_eq!(s.cache_count("contacts").unwrap(), 0);
+        drop(s);
+
+        // Sign-out cleanup removes the set-aside copies too.
+        remove_database_files(&path).unwrap();
+        assert_eq!(
+            std::fs::read_dir(dir.path())
+                .unwrap()
+                .flatten()
+                .filter(|e| e.path().is_file())
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn garbage_file_is_set_aside_not_a_crash() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dukaandesk.db");
+        std::fs::write(&path, b"this is not a database at all, just junk bytes....").unwrap();
+        let keys = KeyStore::file_only(dir.path().join("keys"));
+        let (s, report) = Store::open_secure(&path, &keys).unwrap();
+        assert!(report.set_aside.is_some());
+        assert_eq!(s.pending_count().unwrap(), 0);
+        // An empty file is simply a new database.
+        drop(s);
+        remove_database_files(&path).unwrap();
+        std::fs::write(&path, b"").unwrap();
+        let (s, report) = Store::open_secure(&path, &keys).unwrap();
+        assert_eq!(report.set_aside, None);
+        drop(s);
+        assert_ne!(head16(&path), PLAINTEXT_HEADER.to_vec());
+    }
+
     fn op(op_id: &str, entity: &str, action: &str, id: Option<&str>, data: Value) -> Op {
         Op {
             op_id: op_id.into(),
@@ -571,6 +1235,12 @@ mod tests {
         assert!(s
             .cache_put("contacts", &[json!({"id": "1", "blob": big})])
             .is_err());
+        // the whole call is capped too, not just each row
+        let row = "y".repeat(MAX_ROW_BYTES - 100);
+        let many: Vec<Value> = (0..(MAX_PUT_BYTES / row.len() + 1))
+            .map(|i| json!({"id": format!("r{i}"), "blob": row}))
+            .collect();
+        assert!(s.cache_put("contacts", &many).is_err());
         // a bad row rejects the whole batch
         assert!(s
             .cache_put("contacts", &[json!({"id": "ok"}), json!({"nope": 1})])
@@ -669,6 +1339,25 @@ mod tests {
             .queue_op(op("o1", "contacts", "create", None, json!([1, 2])))
             .is_err());
         assert_eq!(s.pending_count().unwrap(), 0);
+        // total queued bytes are capped
+        let big = "z".repeat(MAX_ROW_BYTES - 100);
+        let mut n = 0;
+        let err = loop {
+            match s.queue_op(op(
+                &format!("big{n}"),
+                "calls",
+                "create",
+                None,
+                json!({"b": big}),
+            )) {
+                Ok(_) => n += 1,
+                Err(e) => break e,
+            }
+            assert!(n < 1000, "outbox byte cap never hit");
+        };
+        assert!(err.to_string().contains("too much data"), "{err}");
+        assert!(n > 0 && (n as i64) * (MAX_ROW_BYTES as i64 - 100) <= MAX_OUTBOX_BYTES);
+        s.clear_all().unwrap();
         // create without any id is fine (server assigns one)
         assert_eq!(
             s.queue_op(op(
@@ -739,14 +1428,15 @@ mod tests {
     fn meta_and_file_persistence() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sub").join("dukaandesk.db");
+        let key = DbKey::generate().unwrap();
         {
-            let mut s = Store::open(&path).unwrap();
+            let mut s = Store::open(&path, &key).unwrap();
             s.meta_set(META_LAST_SYNC, Some("2026-12-18T10:00:00Z"))
                 .unwrap();
             s.queue_op(op("p1", "calls", "create", None, json!({"note": "hi"})))
                 .unwrap();
         }
-        let s = Store::open(&path).unwrap();
+        let s = Store::open(&path, &key).unwrap();
         assert_eq!(
             s.meta_get(META_LAST_SYNC).unwrap().as_deref(),
             Some("2026-12-18T10:00:00Z")

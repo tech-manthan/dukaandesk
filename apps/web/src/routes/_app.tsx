@@ -5,7 +5,7 @@ import { AppShell } from '~/components/AppShell'
 import { ErrorBox, Loading } from '~/components/ui'
 import { onUnauthorized } from '~/lib/api'
 import { auth } from '~/lib/auth'
-import { useAuth, useMe } from '~/lib/session'
+import { exitSupport, signOut, useAuth, useMe } from '~/lib/session'
 
 export const Route = createFileRoute('/_app')({ component: AppLayout })
 
@@ -18,8 +18,9 @@ function AppLayout() {
   const me = useMe()
 
   useEffect(() => onUnauthorized(async () => {
-    if (auth.impersonation()) { auth.stopImpersonation(); qc.clear(); navigate({ to: '/admin' }); return }
-    await auth.clear(); qc.clear(); navigate({ to: '/login', search: { expired: 1 } })
+    // A support session that ended (1 hour) drops back to the admin's own pages; otherwise sign in again.
+    if (auth.impersonation()) { await exitSupport(qc); navigate({ to: '/admin' }); return }
+    await signOut(qc); navigate({ to: '/login', search: { expired: 1 } })
   }), [navigate, qc])
 
   useEffect(() => {

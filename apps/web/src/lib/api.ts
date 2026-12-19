@@ -35,6 +35,8 @@ export function qs(q?: Query): string {
   return s ? `?${s}` : ''
 }
 
+/** Which identity a call uses. business: the business session (the support session while in support);
+ *  own: the signed-in person's own session (super-admin calls); none: public, never "sign in again". */
 type TokenKind = 'business' | 'own' | 'none'
 interface Opts { query?: Query; body?: unknown; token?: TokenKind; signal?: AbortSignal; base?: string }
 
@@ -45,7 +47,7 @@ export function __setFetchForTests(f: typeof fetch | null) { fetchImpl = f }
 const unauthorizedListeners = new Set<() => void>()
 export function onUnauthorized(l: () => void) { unauthorizedListeners.add(l); return () => { unauthorizedListeners.delete(l) } }
 
-function tokenFor(kind: TokenKind): string | null {
+function bearerFor(kind: TokenKind): string | null {
   if (kind === 'none') return null
   return kind === 'own' ? auth.ownToken() : auth.businessToken()
 }
@@ -54,37 +56,80 @@ export function apiUrl(path: string, query?: Query, base = API_BASE): string {
   return `${base}/api${path}${qs(query)}`
 }
 
-async function send(method: string, path: string, o: Opts = {}): Promise<Response> {
+const isWrite = (m: string) => m !== 'GET' && m !== 'HEAD' && m !== 'OPTIONS'
+
+/** Fetches the CSRF token for this browser's cookie session again (after a reload, or a 403 csrf). */
+export async function refreshCsrf(): Promise<string | null> {
+  try {
+    const r = await raw('GET', '/auth/csrf', { token: 'none' })
+    if (!r.ok) return null
+    const j = await r.json()
+    const v = j && typeof j.csrf_token === 'string' ? j.csrf_token : null
+    auth.setCsrf(v)
+    return v
+  } catch { return null }
+}
+
+async function raw(method: string, path: string, o: Opts): Promise<Response> {
   const headers: Record<string, string> = { Accept: 'application/json' }
-  const tok = tokenFor(o.token ?? 'business')
-  if (tok) headers.Authorization = `Bearer ${tok}`
+  const kind = o.token ?? 'business'
+  const cookie = auth.mode() === 'cookie'
+  if (cookie) {
+    // The session is an httpOnly cookie; writes prove they come from this page with the CSRF token.
+    if (kind === 'business' && auth.impersonation()) headers['X-DD-Support'] = '1'
+    const c = auth.csrf()
+    if (isWrite(method) && c) headers['X-CSRF-Token'] = c
+  } else {
+    const tok = bearerFor(kind)
+    if (tok) headers.Authorization = `Bearer ${tok}`
+  }
   let body: BodyInit | undefined
   if (o.body !== undefined) {
     headers['Content-Type'] = 'application/json'
     body = JSON.stringify(o.body)
   }
   const f = fetchImpl ?? fetch
-  let res: Response
+  return f(apiUrl(path, o.query, o.base), { method, headers, body, signal: o.signal, credentials: cookie ? 'include' : 'omit' })
+}
+
+async function readError(res: Response): Promise<ApiError> {
+  let code = 'http_' + res.status
+  let message = res.statusText || 'Request failed'
+  let feature: string | undefined
   try {
-    res = await f(apiUrl(path, o.query, o.base), { method, headers, body, signal: o.signal })
-  } catch (e) {
-    if ((e as Error)?.name === 'AbortError') throw new ApiError(0, 'aborted', 'Cancelled')
-    throw new ApiError(0, 'network', "Can't reach DukaanDesk. Check your internet connection.")
-  }
-  if (!res.ok) {
-    let code = 'http_' + res.status
-    let message = res.statusText || 'Request failed'
-    let feature: string | undefined
+    const j = await res.clone().json()
+    if (j && typeof j === 'object') {
+      code = j.error || code
+      message = j.message || message
+      feature = j.feature
+    }
+  } catch { /* not JSON */ }
+  return new ApiError(res.status, code, message, feature)
+}
+
+async function send(method: string, path: string, o: Opts = {}): Promise<Response> {
+  let res: Response
+  const go = async () => {
     try {
-      const j = await res.json()
-      if (j && typeof j === 'object') {
-        code = j.error || code
-        message = j.message || message
-        feature = j.feature
+      return await raw(method, path, o)
+    } catch (e) {
+      if ((e as Error)?.name === 'AbortError') throw new ApiError(0, 'aborted', 'Cancelled')
+      throw new ApiError(0, 'network', "Can't reach DukaanDesk. Check your internet connection.")
+    }
+  }
+  res = await go()
+  if (!res.ok) {
+    let err = await readError(res)
+    // The CSRF token went stale (another tab signed in again, or the page was reloaded): get it once more and retry once.
+    if (err.status === 403 && err.code === 'csrf' && auth.mode() === 'cookie' && isWrite(method)) {
+      if (await refreshCsrf()) {
+        res = await go()
+        if (res.ok) return res
+        err = await readError(res)
       }
-    } catch { /* not JSON */ }
-    if (res.status === 401 && (o.token ?? 'business') !== 'none') unauthorizedListeners.forEach((l) => l())
-    throw new ApiError(res.status, code, message, feature)
+    }
+    if (err.status === 401 && (o.token ?? 'business') !== 'none') unauthorizedListeners.forEach((l) => l())
+    throw err
   }
   return res
 }
@@ -93,7 +138,10 @@ async function json<T>(method: string, path: string, o?: Opts): Promise<T> {
   const res = await send(method, path, o)
   if (res.status === 204) return undefined as T
   const text = await res.text()
-  return (text ? JSON.parse(text) : undefined) as T
+  const out = (text ? JSON.parse(text) : undefined) as T
+  // A fresh cookie session (2FA on, password changed) comes with a new CSRF token.
+  if (auth.mode() === 'cookie' && out && typeof out === 'object' && typeof (out as { csrf_token?: unknown }).csrf_token === 'string') auth.setCsrf((out as unknown as { csrf_token: string }).csrf_token)
+  return out
 }
 
 export const api = {
@@ -113,7 +161,7 @@ export const api = {
   },
 }
 
-/** Super-admin calls always go with the admin's own token, never an impersonation token. */
+/** Super-admin calls always go with the admin's own session, never the support session. */
 export const adminApi = {
   get: <T = any>(path: string, query?: Query) => api.get<T>('/admin' + path, query, { token: 'own' }),
   post: <T = any>(path: string, body?: unknown) => api.post<T>('/admin' + path, body, { token: 'own' }),

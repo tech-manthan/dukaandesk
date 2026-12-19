@@ -8,7 +8,7 @@ import { isEmail, isPhone10, isPincode, normPhone, paiseToInput, parseRupees } f
 import { Button, Chip, Field, Input, Modal, Select, Textarea, toast, toastError, useDebounced } from './ui'
 import { useCurrentMe } from './AppShell'
 
-export interface Staff { id: string; name: string; role: string; email: string; phone?: string; active: boolean; branch_id?: string | null; permissions?: Record<string, boolean>; target_paise?: number; last_login_at?: string | null }
+export interface Staff { id: string; name: string; role: string; email: string; phone?: string; active: boolean; branch_id?: string | null; permissions?: Record<string, boolean>; target_paise?: number; last_login_at?: string | null; mfa_enabled?: boolean }
 export function useStaff() {
   return useQuery({ queryKey: ['staff'], queryFn: () => api.get<Staff[]>('/staff'), staleTime: 5 * 60_000 })
 }
@@ -22,7 +22,7 @@ export interface Contact {
   whatsapp?: string | null; gstin?: string | null; state_code?: string | null; address?: string | null; city?: string | null; pincode?: string | null
   tags: string[]; source?: string | null; birthday?: string | null; anniversary?: string | null; budget_paise?: number | null
   custom?: Record<string, unknown>; notes?: string | null; owner_id?: string | null; branch_id?: string | null; referred_by?: string | null
-  score?: number; loyalty_points?: number; referral_code?: string | null; portal_token?: string | null; created_at?: string; last_contacted_at?: string | null
+  score?: number; loyalty_points?: number; referral_code?: string | null; portal_token?: string | null; portal_token_expires_at?: string | null; created_at?: string; last_contacted_at?: string | null
 }
 
 export function ScoreChip({ score }: { score?: number | null }) {

@@ -9,6 +9,9 @@ import 'package:path/path.dart' as p;
 import '../core/api_client.dart';
 import '../data/local_db.dart';
 import '../data/local_store.dart';
+import '../data/server_rows.dart';
+
+export '../data/server_rows.dart';
 
 class SyncResult {
   SyncResult({this.pushed = 0, this.failed = 0, this.pulled = 0, this.error, this.offline = false});
@@ -17,9 +20,18 @@ class SyncResult {
   int pulled;
   String? error;
   bool offline;
+
+  /// Queued changes dropped because another account made them.
+  int dropped = 0;
+
+  /// Rows in the pull answer that were refused (bad id, wrong shape, too big).
+  int rejected = 0;
   @override
-  String toString() => 'SyncResult(pushed: $pushed, failed: $failed, pulled: $pulled, offline: $offline, error: $error)';
+  String toString() =>
+      'SyncResult(pushed: $pushed, failed: $failed, pulled: $pulled, offline: $offline, error: $error, dropped: $dropped, rejected: $rejected)';
 }
+
+bool _validServerTime(Object? v) => v is String && v.isNotEmpty && v.length <= 64 && DateTime.tryParse(v) != null;
 
 /// Uploads a local file (visit photo) and returns its URL on the server.
 typedef FileUploader = Future<String?> Function(String path);
@@ -83,6 +95,21 @@ class SyncService extends ChangeNotifier {
   bool sessionExpired = false;
 
   Future<SyncResult>? _running;
+  bool _halted = false;
+
+  /// Stop syncing and wait for a sync in flight (sign-in as someone else, sign-out).
+  Future<void> halt() async {
+    _halted = true;
+    _retryTimer?.cancel();
+    final r = _running;
+    if (r != null) {
+      try {
+        await r;
+      } catch (_) {}
+    }
+  }
+
+  void resume() => _halted = false;
 
   static Duration defaultBackoff(int attempts) {
     final secs = math.min(300, 2 * math.pow(2, math.max(0, attempts - 1)).toInt());
@@ -98,6 +125,7 @@ class SyncService extends ChangeNotifier {
 
   /// Push then pull. `force` ignores backoff (the "Sync now" button).
   Future<SyncResult> syncNow({bool force = false, bool pull = true}) {
+    if (_halted) return Future.value(SyncResult());
     final r = _running;
     if (r != null) return r;
     final f = _run(force: force, pull: pull).whenComplete(() => _running = null);
@@ -112,7 +140,7 @@ class SyncService extends ChangeNotifier {
     try {
       await _pushAll(result, force: force);
       if (pull && !result.offline && result.error == null) {
-        result.pulled = await pullChanges();
+        result.pulled = await pullChanges(result: result);
       }
       if (!result.offline && result.error == null) {
         reachable = true;
@@ -129,6 +157,10 @@ class SyncService extends ChangeNotifier {
       result.error = e.message;
       lastError = e.message;
       if (e.isAuth) sessionExpired = true;
+    } catch (_) {
+      // An answer of the wrong shape (or a local database error) must not take the app down.
+      result.error = 'Sync stopped: the server sent an answer the app could not use.';
+      lastError = result.error;
     } finally {
       syncing = false;
       await store.refreshCounts();
@@ -141,7 +173,7 @@ class SyncService extends ChangeNotifier {
 
   void _scheduleRetry() {
     _retryTimer?.cancel();
-    if (!autoRetry || sessionExpired) return;
+    if (!autoRetry || sessionExpired || _halted) return;
     () async {
       final ops = await db.ops(status: 'pending');
       if (ops.isEmpty) return;
@@ -160,18 +192,25 @@ class SyncService extends ChangeNotifier {
   // ---- push ----
 
   Future<void> _pushAll(SyncResult result, {required bool force}) async {
+    final uid = db.currentUserId;
+    if (uid == null || uid.isEmpty) return; // nobody signed in: send nothing
+    // Changes stamped with another account (or none) never go out under this session.
+    result.dropped += await db.dropOpsNotOwnedBy(uid);
+    final tried = <String>{}; // each op goes out at most once per run
     for (var round = 0; round < 1000; round++) {
-      final sent = await _pushBatch(result, force: force);
+      final sent = await _pushBatch(result, force: force, tried: tried);
       if (sent == 0 || result.offline || result.error != null) return;
     }
   }
 
   /// Sends one batch. Returns how many ops went out.
-  Future<int> _pushBatch(SyncResult result, {required bool force}) async {
+  Future<int> _pushBatch(SyncResult result, {required bool force, required Set<String> tried}) async {
     final now = DateTime.now().toUtc();
     final all = await db.ops();
     final pendingCreates = {for (final o in all) if (o.action == 'create' && o.recordId != null) o.recordId!};
-    final ready = all.where((o) => !o.failed && (force || o.nextAttemptAt == null || !o.nextAttemptAt!.isAfter(now))).toList();
+    final ready = all
+        .where((o) => !o.failed && !tried.contains(o.opId) && (force || o.nextAttemptAt == null || !o.nextAttemptAt!.isAfter(now)))
+        .toList();
     if (ready.isEmpty) return 0;
 
     final idMap = await db.idMap();
@@ -214,6 +253,7 @@ class SyncService extends ChangeNotifier {
       }
     }
 
+    tried.addAll(batch.map((o) => o.opId));
     final wire = [for (final op in batch) _resolve(op, idMap)];
     dynamic res;
     try {
@@ -234,9 +274,12 @@ class SyncService extends ChangeNotifier {
     reachable = true;
 
     final results = <String, Map<String, dynamic>>{};
+    final sentIds = {for (final o in batch) o.opId};
     if (res is Map && res['results'] is List) {
       for (final r in res['results'] as List) {
-        if (r is Map && r['op_id'] != null) results[r['op_id'].toString()] = Map<String, dynamic>.from(r);
+        if (r is Map && r['op_id'] is String && sentIds.contains(r['op_id'])) {
+          results[r['op_id'] as String] = Map<String, dynamic>.from(r);
+        }
       }
     }
     for (final op in batch) {
@@ -246,10 +289,16 @@ class SyncService extends ChangeNotifier {
         continue;
       }
       if (r['ok'] == true) {
-        await _applyOk(op, r['record']);
-        result.pushed++;
+        if (await _applyOk(op, r['record'], idMap)) {
+          result.pushed++;
+        } else {
+          await db.updateOp(op.opId, status: 'failed', attempts: op.attempts + 1, lastError: 'The server sent an unexpected answer');
+          result.failed++;
+        }
       } else {
-        await db.updateOp(op.opId, status: 'failed', attempts: op.attempts + 1, lastError: (r['error'] ?? 'Failed').toString());
+        final err = r['error'];
+        final msg = err is String && err.isNotEmpty ? (err.length > 300 ? err.substring(0, 300) : err) : 'Failed';
+        await db.updateOp(op.opId, status: 'failed', attempts: op.attempts + 1, lastError: msg);
         result.failed++;
       }
     }
@@ -296,15 +345,19 @@ class SyncService extends ChangeNotifier {
     return w;
   }
 
-  Future<void> _applyOk(OutboxOp op, dynamic record) async {
-    final row = record is Map ? Map<String, dynamic>.from(record) : null;
+  /// Stores what the server answered for a sent op. False when a create came back
+  /// without a usable server id (the op is then kept as failed, not silently lost).
+  Future<bool> _applyOk(OutboxOp op, dynamic record, Map<String, String> idMap) async {
+    final tracked = syncEntities.contains(op.entity);
+    final row = tracked ? cleanServerRow(record) : null;
+    if (tracked && op.action == 'create' && op.recordId != null && row == null) return false;
     await db.removeOp(op.opId);
-    if (!syncEntities.contains(op.entity)) return;
+    if (!tracked) return true;
     switch (op.action) {
       case 'create':
         final localId = op.recordId;
-        final serverId = row?['id']?.toString();
-        if (localId != null && serverId != null && serverId.isNotEmpty) {
+        if (localId != null && row != null) {
+          final serverId = row['id'] as String;
           final localRow = await db.getRow(op.entity, localId);
           if (localId != serverId) {
             await db.mapId(localId, serverId);
@@ -313,21 +366,24 @@ class SyncService extends ChangeNotifier {
           }
           final pending = await db.pendingKeys();
           if (!pending.contains('${op.entity}:$serverId')) {
-            await db.putRow(op.entity, row!);
+            await db.putRow(op.entity, row);
           } else {
             // Later edits are still queued: keep what the phone shows, under the server id.
-            final merged = {...row!, ...?localRow, 'id': serverId}..remove('_local');
+            final merged = {...row, ...?localRow, 'id': serverId}..remove('_local');
             await db.putRow(op.entity, merged);
           }
         }
       case 'update':
+        // Only the record this op changed; an answer naming another id is ignored.
+        final target = op.recordId == null ? null : (idMap[op.recordId] ?? op.recordId);
         final pending = await db.pendingKeys();
-        if (row != null && row['id'] != null && !pending.contains('${op.entity}:${row['id']}')) {
+        if (row != null && row['id'] == target && !pending.contains('${op.entity}:$target')) {
           await db.putRow(op.entity, row);
         }
       case 'delete':
         if (op.recordId != null) await db.deleteRow(op.entity, op.recordId!);
     }
+    return true;
   }
 
   /// Point everything that still uses the local id at the server id.
@@ -348,14 +404,27 @@ class SyncService extends ChangeNotifier {
       final rid = op.recordId == localId ? serverId : null;
       if (changed || rid != null) await db.updateOp(op.opId, data: data, recordId: rid);
     }
-    // Rows that link to it (a task for a contact made offline).
-    final rows = await db.db.query('records', where: 'data like ?', whereArgs: ['%$localId%']);
+    // Rows that link to it (a task for a contact made offline). Values are swapped in
+    // the decoded JSON, never by editing the text, so an id can't change the JSON's shape.
+    final rows = await db.db.query('records', where: 'instr(data, ?) > 0', whereArgs: [localId]);
     for (final r in rows) {
       final entity = r['entity'] as String;
       final id = r['id'] as String;
       if (id == localId) continue;
-      final text = (r['data'] as String).replaceAll(localId, serverId);
-      await db.db.update('records', {'data': text}, where: 'entity = ? and id = ?', whereArgs: [entity, id]);
+      dynamic sub(dynamic v) {
+        if (v == localId) return serverId;
+        if (v is List) return v.map(sub).toList();
+        if (v is Map) return v.map((k, x) => MapEntry(k, sub(x)));
+        return v;
+      }
+
+      final dynamic decoded;
+      try {
+        decoded = jsonDecode(r['data'] as String);
+      } catch (_) {
+        continue;
+      }
+      await db.db.update('records', {'data': jsonEncode(sub(decoded))}, where: 'entity = ? and id = ?', whereArgs: [entity, id]);
     }
   }
 
@@ -363,21 +432,30 @@ class SyncService extends ChangeNotifier {
 
   /// Merge server changes since the last pull. Rows with unsynced changes on
   /// the phone are left alone until their ops are through.
-  Future<int> pullChanges() async {
+  ///
+  /// Only the entities in [syncEntities] are read from the answer, each row goes
+  /// through [cleanServerRow], and `server_time` must be a date: anything else in the
+  /// answer is ignored, so it can't reach the outbox, id map or settings tables.
+  Future<int> pullChanges({SyncResult? result}) async {
+    final uid = db.currentUserId;
+    if (uid == null || uid.isEmpty) return 0;
     final since = await db.getKv('last_pull') ?? '1970-01-01T00:00:00Z';
     final res = await api.get('/sync/pull', query: {'since': since});
     if (res is! Map) return 0;
     final pending = await db.pendingKeys();
     var n = 0;
+    var rejected = 0;
     await db.db.transaction((tx) async {
       for (final entity in syncEntities) {
         final list = res[entity];
         if (list is! List) continue;
         for (final raw in list) {
-          if (raw is! Map) continue;
-          final row = Map<String, dynamic>.from(raw);
-          final id = row['id']?.toString();
-          if (id == null) continue;
+          final row = cleanServerRow(raw);
+          if (row == null) {
+            rejected++;
+            continue;
+          }
+          final id = row['id'] as String;
           if (pending.contains('$entity:$id')) continue;
           if (row['deleted_at'] != null) {
             await db.deleteRow(entity, id, tx: tx);
@@ -388,8 +466,9 @@ class SyncService extends ChangeNotifier {
         }
       }
     });
+    result?.rejected += rejected;
     final st = res['server_time'];
-    if (st is String && st.isNotEmpty) await db.setKv('last_pull', st);
+    if (_validServerTime(st)) await db.setKv('last_pull', st as String);
     return n;
   }
 

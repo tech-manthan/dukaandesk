@@ -114,10 +114,10 @@ function ImpersonateModal({ tenant, onClose }: { tenant: Detail['tenant']; onClo
   const [reason, setReason] = useState('')
   const [err, setErr] = useState<string | null>(null)
   const go = useMutation({
-    mutationFn: () => adminApi.post<{ token: string; expires_in: number }>(p`/tenants/${tenant.id}/impersonate`, { reason: reason.trim() }),
+    // Browser: the API sets an httpOnly support cookie (1 hour) and returns no token; business calls then
+    // send X-DD-Support: 1. Desktop: a support token kept in memory only. Admin pages keep the admin session.
+    mutationFn: () => adminApi.post<{ token?: string; expires_in: number }>(p`/tenants/${tenant.id}/impersonate`, { reason: reason.trim(), ...(auth.mode() === 'cookie' ? { session: 'cookie' } : {}) }),
     onSuccess: (r) => {
-      // The support token is kept apart from the admin's own sign-in (sessionStorage, this tab only)
-      // and is dropped on Exit or when it expires; admin pages keep using the admin token.
       auth.startImpersonation({ token: r.token, tenantId: tenant.id, tenantName: tenant.name, reason: reason.trim(), startedAt: new Date().toISOString() })
       qc.clear()
       nav({ to: '/dashboard' })

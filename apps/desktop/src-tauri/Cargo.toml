@@ -25,7 +25,12 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rusqlite = { version = "0.44", features = ["bundled"] }
+# SQLCipher (SQLite with AES-256 page encryption), compiled into the app.
+# Linux: links the system libcrypto (OpenSSL 3, `libssl-dev` to build, `libssl3` at run time).
+# macOS: uses Apple CommonCrypto, no OpenSSL needed. Windows: see the target section below.
+rusqlite = { version = "0.44", features = ["bundled-sqlcipher"] }
+getrandom = "0.3"
+zeroize = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tokio = { version = "1", features = ["sync", "time", "macros", "rt-multi-thread"] }
 uuid = { version = "1", features = ["v4"] }
@@ -43,6 +48,12 @@ lto = true
 opt-level = "s"
 panic = "abort"
 strip = true
+
+# Windows has no system OpenSSL, so SQLCipher's crypto comes from OpenSSL built from source
+# (openssl-src) and linked statically. Needs Perl (e.g. Strawberry Perl) next to the MSVC
+# build tools; NASM is used if installed. See README "Prerequisites".
+[target.'cfg(windows)'.dependencies]
+rusqlite = { version = "0.44", features = ["bundled-sqlcipher-vendored-openssl"] }
 
 # Used only to run WebKitGTK's print dialog for invoices (same crate Tauri already uses).
 [target.'cfg(target_os = "linux")'.dependencies]
