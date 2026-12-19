@@ -61,6 +61,8 @@ func (s *Server) limited(r *http.Request, bucket string) error {
 	n := 20
 	if strings.HasPrefix(bucket, "auth") {
 		n = 10
+	} else if strings.HasPrefix(bucket, "hook") {
+		n = 120 // lead sources push in bursts
 	}
 	if !s.Limiter.Allow(r.Context(), bucket+":"+s.clientIP(r), n, time.Minute) {
 		return Err(429, "too_many", "Too many tries. Please wait a minute.")
@@ -380,9 +382,12 @@ func (s *Server) mountPublic(rt *router) {
 
 	// Webhooks
 	rt.handle("POST", "/public/webhooks/leads/{provider}/{key}", "", "Lead push from IndiaMART, JustDial or any website/ads tool", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		if err := s.limited(r, "hook-leads"); err != nil {
+			return nil, err
+		}
 		var tid string
 		var enabled bool
-		if err := s.DB.QueryRow(r.Context(), `select tenant_id, enabled from integrations where provider=$1 and webhook_key=$2`, chi.URLParam(r, "provider"), chi.URLParam(r, "key")).Scan(&tid, &enabled); err != nil || !enabled {
+		if err := s.DB.QueryRow(r.Context(), `select i.tenant_id, i.enabled and t.status<>'suspended' from integrations i join tenants t on t.id=i.tenant_id where i.provider=$1 and i.webhook_key=$2`, chi.URLParam(r, "provider"), chi.URLParam(r, "key")).Scan(&tid, &enabled); err != nil || !enabled {
 			return nil, NotFound()
 		}
 		c, err := s.systemCtx(r.Context(), tid)
@@ -465,7 +470,7 @@ func (s *Server) mountPublic(rt *router) {
 
 	// Mock checkout page so the payment flow works end to end without a real gateway.
 	rt.handle("GET", "/public/mock-checkout/{ref}", "", "Test checkout page for the mock UPI provider", func(w http.ResponseWriter, r *http.Request) (any, error) {
-		if _, ok := s.Ad.Payments.(adapters.MockPayments); !ok {
+		if _, ok := s.Ad.Payments.(adapters.MockPayments); !ok || s.Cfg.Production {
 			return nil, NotFound()
 		}
 		p, err := s.qmap(r.Context(), `select to_jsonb(p) || jsonb_build_object('business', t.name, 'number', d.number) from payments p join tenants t on t.id=p.tenant_id left join documents d on d.id=p.document_id where p.provider_ref=$1`, chi.URLParam(r, "ref"))
@@ -477,7 +482,7 @@ func (s *Server) mountPublic(rt *router) {
 	}, public)
 	rt.handle("POST", "/public/mock-checkout/{ref}/pay", "", "Complete a test payment (mock provider only)", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		mp, ok := s.Ad.Payments.(adapters.MockPayments)
-		if !ok {
+		if !ok || s.Cfg.Production {
 			return nil, NotFound()
 		}
 		var id, tid string

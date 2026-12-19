@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -226,7 +227,14 @@ func AmountInWords(paise int64) string {
 	}
 	var parts []string
 	if c := n / 10000000; c > 0 {
-		parts = append(parts, three(c)+" Crore")
+		if c >= 1000 {
+			// beyond 999 crore, say the crores in digits rather than index past the word tables
+			parts = append(parts, strconv.FormatInt(c, 10)+" Crore")
+		} else if c >= 100 {
+			parts = append(parts, three(c)+" Crore")
+		} else {
+			parts = append(parts, two(c)+" Crore")
+		}
 	}
 	n %= 10000000
 	if l := n / 100000; l > 0 {

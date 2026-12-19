@@ -137,6 +137,16 @@ func (s *Server) slotsFor(ctx context.Context, tid, serviceID, date string) ([]S
 
 // book creates an appointment after checking the slot is still free.
 func (s *Server) book(ctx context.Context, c *Ctx, serviceID, contactID string, start time.Time, staffID, notes, source string) (map[string]any, error) {
+	// One booking at a time per business, so two people can't take the same slot together.
+	conn, err := s.DB.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, `select pg_advisory_lock(hashtext('book:' || $1))`, c.TID()); err != nil {
+		return nil, err
+	}
+	defer conn.Exec(context.Background(), `select pg_advisory_unlock(hashtext('book:' || $1))`, c.TID())
 	slots, svc, err := s.slotsFor(ctx, c.TID(), serviceID, start.In(ist()).Format("2006-01-02"))
 	if err != nil {
 		return nil, err

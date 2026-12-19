@@ -2,7 +2,7 @@
 
 **Scope:** the local copy on the build machine only (Go API on `localhost:8080`, web app, Tauri desktop app, Flutter mobile app, repo contents and dependencies). Nothing hosted elsewhere was tested.
 **Method:** attacker-style tests against the running API (two businesses, every role, super-admin, public pages), code review of every handler, the web, desktop and mobile storage and config, secret scanning and dependency audits.
-**Result:** 26 findings, all fixed except the items under "Left open". Each fixed API finding has an attack test in `apps/api/internal/api/security_test.go` (`TestSEC01`–`TestSEC15`), which runs with `go test ./...`.
+**Result:** Round 1 found 26 issues (all fixed). Seven of the ten items it left open were then built (two-factor, cookie sessions, CSP nonces, encrypted offline data, webhook replay protection, shared rate limits, expiring portal links). Round 2, a deeper attack, found 13 more (all fixed). Every API fix has an attack test in `apps/api/internal/api/security*_test.go` (`TestSEC01`–`TestSEC30`), run by `go test ./...`.
 
 ## Findings
 
@@ -37,15 +37,46 @@
 
 Checked and fine: JWT algorithm pinned to HMAC (alg `none` and wrong-secret tokens rejected); bcrypt for passwords; customer portal tokens are 128-bit random and scoped to one customer (another customer's invoice → 404); payment and WhatsApp webhooks need a valid HMAC and payments are idempotent; the web app never uses `innerHTML`/`dangerouslySetInnerHTML` and shows invoices only in `sandbox=""` iframes; desktop keeps the token in the OS keychain, limits commands to its own window, refuses other API origins and wipes the offline cache on sign-out; mobile keeps the token in secure storage, has `allowBackup="false"` and allows plain HTTP only to the emulator/localhost; no secrets in the repo (only development defaults that production mode refuses).
 
-## Left open (needs a decision or an outside service)
+## Round 1 follow-up: the seven "your choice" items, now built
 
-1. **Go vulnerability scan not run.** `govulncheck` needs `vuln.go.dev`, which this machine's network doesn't allow. Run `govulncheck ./...` in `apps/api` on a machine with internet (CI).
-2. **Flutter packages:** pub.dev has no advisory database to audit against; `flutter pub outdated` should be checked before release.
-3. **Offline data at rest is not encrypted** on phones and desktops (SQLite in the app's private folder, protected by the OS account). For shops with shared devices, add SQLCipher (mobile) / an encrypted SQLite build (desktop).
-4. **No two-factor sign-in** for owners and the super-admin. Recommended before launch, at least for super-admin.
-5. **Web CSP allows inline scripts** because the SSR page embeds hydration data inline. Move to per-request nonces.
-6. **"Remember me" keeps the web token in localStorage**, readable by any script on the page if an XSS ever lands. The default (unticked) uses sessionStorage. An httpOnly cookie session would be stronger.
-7. **Webhook replay:** signed WhatsApp webhooks have no timestamp/nonce, so a captured message could be replayed (payments are idempotent and safe). Add a signed timestamp when a real provider is connected.
-8. **Rate limits are in memory**, per API instance. Use Redis or the load balancer's limiter when running more than one instance.
-9. **Portal links don't expire.** They can be rotated by clearing the token; add an expiry or "send new link" flow.
-10. **Real providers** (WhatsApp, UPI gateway, SMS, OCR, speech) are mocks; each real adapter needs its own review of signatures, retries and data sent.
+| # | Was open | What's in place now | Tests |
+|---|----------|---------------------|-------|
+| 3 | Offline data not encrypted | Desktop: SQLCipher (`rusqlite` `bundled-sqlcipher`), 32-byte key in the OS keychain (0600 file fallback), `secure_delete`, automatic migration of the old plaintext file, lost-key recovery, key rotated on sign-out. Mobile: `sqflite_sqlcipher`, key in Keystore/Keychain (`first_unlock_this_device`), migration, key and database deleted on sign-out, file protection on iOS, backups and device transfer excluded on Android. | desktop `cargo test` (41), mobile `flutter test` (65) |
+| 4 | No two-factor | TOTP (RFC 6238) for every user, **required for super-admins** (no session until it's set up). Secrets sealed with AES-256-GCM; each code works once; 10 one-time recovery codes (stored hashed); 5 wrong codes lock for 15 minutes; turning it on ends other sessions; support sessions can't change it; super-admins can't turn it off. Web: QR setup, code step, Security tab. Mobile: code step. | SEC16, web smoke, mobile `mfa_login_test` + live integration test |
+| 5 | Inline scripts allowed | Fresh nonce per page: `script-src 'self' 'nonce-…'`, `script-src-attr 'none'`; the router puts the nonce on every script it writes; the desktop build has no inline scripts. | web `ssr-nonce` smoke |
+| 6 | Token in browser storage | Web sign-in is an httpOnly, SameSite=Lax cookie (Secure on https); double-submit CSRF token in memory (`GET /auth/csrf` after reload) and Origin check on every write; planted cookies are replaced at sign-in; support sessions use their own httpOnly cookie. Desktop and mobile keep keychain/secure-storage bearer tokens. | SEC17, web smoke |
+| 7 | Webhook replay | WhatsApp webhooks must carry `X-Timestamp`, are refused after 5 minutes, and each signature is accepted once. | SEC18 |
+| 8 | Rate limits per instance | `REDIS_URL` shares limits across API copies (sliding window in Redis); falls back to per-instance limits if Redis is down. | SEC19 |
+| 9 | Portal links never expire | Links last `portal_link_days` (default 30); expired links answer 410; customers can ask for a new link, which goes only to the phone on file, once a day; staff can make or send a new link (the old one stops). | SEC20 |
+
+## Round 2: advanced attacker
+
+**Method:** automated sweeps over every one of the 226 routes in the API's own route list (cross-business IDOR with 1,785 requests, switched-off modules, fuzzing with broken JSON, prototype-pollution keys, path traversal, SQL fragments and huge numbers), concurrent-request races on money flows, invoice and payment tampering, session fixation and CSRF against the new cookies, two-factor bypass and brute force, sync conflict abuse, plus a review of Tauri IPC (commands, windows, custom protocols, input limits, devtools) and Flutter storage, backups, intents and hostile sync answers.
+
+| # | Severity | Area | Finding | Fix | Test |
+|---|----------|------|---------|-----|------|
+| 27 | High | Payments race | Eight payments for the full amount sent at the same moment were all accepted: the invoice ended up paid several times over, with a cash-book entry for each. | The invoice update is conditional (`paid + amount ≤ total`, invoice still open); a manual payment that would overpay is cancelled with 409; a provider payment that arrives anyway is kept and the owner is told to refund it. | SEC24 |
+| 28 | High | Cancelled invoices | A payment link sent before an invoice was cancelled still worked, and paying it turned the cancelled invoice into "paid". | Only issued or part-paid invoices take payments; cancelling an invoice cancels its open links; each invoice has at most one open link for the amount due. | SEC24 |
+| 29 | High | Coupons race | A single-use coupon could be used by several invoices made at the same moment. | The coupon use is taken first with a conditional update, and released if the invoice fails. | SEC25 |
+| 30 | High | Loyalty points | Points were taken after the invoice was saved, and a failure was ignored, so discounts could be given for points that weren't there. | Points are taken first, atomically, and returned if the invoice fails. | SEC25 |
+| 31 | High | Bookings race | Two customers booking the same slot at the same moment could both get it. | Bookings for a business are serialised with a database advisory lock around the slot check and insert. | SEC26 |
+| 32 | High | Mock checkout | The test checkout page (which marks a payment as paid with one click) would also be live in production. | Off when `APP_ENV=production`; production also refuses to start with mock WhatsApp/SMS/payment adapters unless `ALLOW_MOCK_PROVIDERS=1` (staging only). | SEC29 |
+| 33 | Medium | Crash / DoS | An invoice line with an enormous quantity crashed the request (index past the "amount in words" tables). | Limits: quantity up to 10 lakh, rate up to ₹10 crore, 200 lines, 2,000-character notes; amount in words handles any size. | SEC23, SEC27 |
+| 34 | Medium | Sync DoS | One `/sync` call could carry unlimited changes. | 500 per call (the apps send 50–100). | SEC28 |
+| 35 | Medium | Settings injection | Business settings took any JSON: `lead_owner_id` could name a user of another business, text values went into number casts, and branding colours went into the printed invoice's CSS. | Typed checks for every key the server uses (numbers and ranges, invoice prefixes, UPI ID format, team members only, `#rrggbb` colours, size caps). | SEC30 |
+| 36 | Medium | Lead webhooks | The IndiaMART/JustDial/website lead hook had no rate limit and still took leads for suspended businesses. | 120 a minute per address; suspended businesses refused. | — |
+| 37 | Low | Account routes | Super-admins couldn't change their password, sign out everywhere or replace recovery codes; an expired admin session got 403 instead of 401. | These routes accept any signed-in person; admin routes answer 401 when the session is gone. | web smoke |
+| 38 | Low | Desktop IPC | Unlimited print windows (5 MB each), 2.5 GB per cache call and a 5 GB outbox were possible; a leftover token temp file could keep loose permissions. | Caps of 4 print windows, 32 MB per call and 64 MB outbox; permissions forced to 0600. | desktop tests |
+| 39 | Low | Mobile | Old database files and temp photos could stay after sign-out; an answer without results made "Sync now" resend up to 1,000 times; server ids were spliced into stored JSON as text. | All wiped on sign-out; one send per op per run; ids replaced by decoding JSON; pull answers limited to 24 MB and checked row by row; ops stamped with their user and never sent by another account. | mobile `sync_security_test` |
+
+Held under attack (regression tests added): no other business's data came back from any of the 226 routes; every route of a switched-off module answered 403; no request in the fuzz run caused a server error; client-sent totals, tax, paid amounts, status and numbers on invoices are ignored or refused; sync can't change a record's owner or business and never hands sales staff the owner's contacts; planted session cookies are useless and replaced at sign-in; mfa tickets can't be used as sessions; each TOTP code and recovery code works once.
+
+## Left open (needs an outside service, a device, or a decision)
+
+1. **Go vulnerability scan not run here.** `govulncheck` needs `vuln.go.dev`, which this machine's network doesn't allow. Run `govulncheck ./...` in `apps/api` in CI.
+2. **Flutter packages:** pub.dev has no advisory database; check `flutter pub outdated` before release.
+3. **Real providers** (WhatsApp, UPI gateway, SMS, OCR, speech) are mocks; each real adapter needs its own review of signatures, retries and data sent. Production refuses to start with the mocks.
+4. **Not verified on real devices:** SQLCipher on Android/iOS (tests use a fake cipher seam), the Windows/macOS desktop builds, and page hydration under the new CSP in a real browser (checked through the HTML only; no browser on this machine).
+5. **No password reset flow yet.** Today a forgotten password needs the owner (for staff) or support (for owners). When one is added, it needs single-use, short-lived, hashed tokens and the same rate limits.
+6. **Two-factor is optional for business owners.** It's required only for super-admins; a per-business "require two-factor for everyone" switch is a good next step.
+7. **Recovery when a phone is lost:** an owner who loses both the authenticator and the recovery codes needs support to reset two-factor; that support step should be logged and verified out of band.

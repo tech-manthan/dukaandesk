@@ -124,6 +124,15 @@ func (s *Server) price(ctx context.Context, c *Ctx, in *DocInput) (*Priced, map[
 	if len(in.Items) == 0 {
 		return nil, nil, BadRequest("Add at least one item")
 	}
+	if len(in.Items) > 200 {
+		return nil, nil, BadRequest("An invoice can have up to 200 items")
+	}
+	if in.RedeemPoints < 0 {
+		return nil, nil, BadRequest("Points to redeem can't be negative")
+	}
+	if len(in.Notes) > 2000 || len(in.Terms) > 2000 {
+		return nil, nil, BadRequest("Notes and terms can be up to 2000 characters")
+	}
 	contact := map[string]any{}
 	if in.ContactID != "" {
 		ct, err := s.getResource(ctx, c, contactsRes, in.ContactID)
@@ -157,6 +166,10 @@ func (s *Server) price(ctx context.Context, c *Ctx, in *DocInput) (*Priced, map[
 		}
 		if strings.TrimSpace(it.Name) == "" || it.Qty <= 0 || it.RatePaise < 0 {
 			return nil, nil, BadRequest(fmt.Sprintf("Item %d needs a name, a quantity above 0 and a rate", i+1))
+		}
+		// Keep amounts in a range where the paise maths can't overflow.
+		if it.Qty > 1_000_000 || it.RatePaise > 10_000_000_000 || len(it.Name) > 300 || len(it.HSN) > 12 || len(it.Unit) > 20 {
+			return nil, nil, BadRequest(fmt.Sprintf("Item %d: quantity up to 10,00,000 and rate up to ₹10 crore", i+1))
 		}
 		if !validGSTRate(it.GSTRate) {
 			return nil, nil, BadRequest(fmt.Sprintf("Item %d: GST rate %v is not a GST slab", i+1, it.GSTRate))
@@ -314,8 +327,32 @@ func (s *Server) createDocument(ctx context.Context, c *Ctx, in DocInput, conver
 		}
 		due = issue.AddDate(0, 0, days).Format("2006-01-02")
 	}
+	// Take the coupon use and the points first, atomically, so two invoices at the same
+	// moment can't both use the last coupon or spend the same points.
+	release := func() {}
+	if p.CouponCode != "" {
+		tag, err := s.DB.Exec(ctx, `update coupons set uses=uses+1 where tenant_id=$1 and code=$2 and active and deleted_at is null and (max_uses is null or uses < max_uses)`, c.TID(), p.CouponCode)
+		if err != nil || tag.RowsAffected() != 1 {
+			return nil, BadRequest("This coupon has been used up")
+		}
+		release = func() {
+			s.DB.Exec(context.Background(), `update coupons set uses=greatest(uses-1,0) where tenant_id=$1 and code=$2`, c.TID(), p.CouponCode)
+		}
+	}
+	if p.PointsUsed > 0 {
+		if err := s.addPoints(ctx, c.TID(), in.ContactID, -p.PointsUsed, "Redeemed", "pending"); err != nil {
+			release()
+			return nil, err
+		}
+		prev := release
+		release = func() {
+			prev()
+			s.addPoints(context.Background(), c.TID(), in.ContactID, p.PointsUsed, "Returned: invoice not made", "")
+		}
+	}
 	number, err := s.nextDocNumber(ctx, c, in.Kind, issue)
 	if err != nil {
+		release()
 		return nil, err
 	}
 	items, _ := json.Marshal(p.Totals.Items)
@@ -328,15 +365,14 @@ func (s *Server) createDocument(ctx context.Context, c *Ctx, in DocInput, conver
 		c.TID(), in.BranchID, in.Kind, number, in.ContactID, in.DealID, issue.Format("2006-01-02"), due, p.PlaceOfSupply, p.SellerState, string(items),
 		t.SubtotalPaise, t.DiscountPaise, t.TaxablePaise, t.CGSTPaise, t.SGSTPaise, t.IGSTPaise, t.RoundOffPaise, t.TotalPaise, p.CouponCode, status, in.Notes, in.Terms, convertedFrom, c.UID()).Scan(&b)
 	if err != nil {
+		release()
 		return nil, err
 	}
 	doc := map[string]any{}
 	json.Unmarshal(b, &doc)
-	if p.CouponCode != "" {
-		s.DB.Exec(ctx, `update coupons set uses=uses+1 where tenant_id=$1 and code=$2`, c.TID(), p.CouponCode)
-	}
 	if p.PointsUsed > 0 {
-		s.addPoints(ctx, c.TID(), in.ContactID, -p.PointsUsed, "Redeemed on "+number, str(doc["id"]))
+		s.DB.Exec(ctx, `update loyalty_ledger set reason=$3, ref=$4 where id = (select id from loyalty_ledger where tenant_id=$1 and contact_id::text=$2 and ref='pending' order by created_at desc limit 1)`,
+			c.TID(), in.ContactID, "Redeemed on "+number, str(doc["id"]))
 	}
 	kindName := map[string]string{"quote": "Quote", "invoice": "Invoice"}[in.Kind]
 	s.logActivity(ctx, c, in.ContactID, nullable(in.DealID), in.Kind, fmt.Sprintf("%s %s for %s", kindName, number, gst.FormatINR(t.TotalPaise)), map[string]any{"document_id": doc["id"]})
@@ -394,9 +430,15 @@ func (s *Server) docWithContact(ctx context.Context, c *Ctx, id string) (map[str
 
 func (s *Server) createPaymentLink(ctx context.Context, tenant *Tenant, doc, contact map[string]any) (map[string]any, error) {
 	due := int64(num(doc["total_paise"]) - num(doc["paid_paise"]))
-	if due <= 0 {
+	if due <= 0 || (str(doc["status"]) != "issued" && str(doc["status"]) != "partial") {
 		return nil, BadRequest("Nothing is due on this invoice")
 	}
+	// Reuse an open link for the same amount, so a customer can't be sent several links
+	// for the same money (and pay twice).
+	if p, err := s.qmap(ctx, `select to_jsonb(p) from payments p where tenant_id=$1 and document_id=$2 and status='pending' and provider<>'manual' and amount_paise=$3 and created_at > now() - interval '7 days' order by created_at desc limit 1`, tenant.ID, doc["id"], due); err == nil && len(p) > 0 {
+		return p, nil
+	}
+	s.DB.Exec(ctx, `update payments set status='cancelled' where tenant_id=$1 and document_id=$2 and status='pending' and provider<>'manual'`, tenant.ID, doc["id"])
 	st := settingsOf(tenant)
 	link, err := s.Ad.Payments.CreateLink(ctx, adapters.PaymentLinkRequest{TenantID: tenant.ID, AmountPaise: due, Purpose: "Invoice " + str(doc["number"]),
 		PayeeVPA: str(st["upi_vpa"]), PayeeName: tenant.Name, Reference: str(doc["number"]), CustomerPh: str(contact["phone"])})
@@ -426,8 +468,19 @@ func (s *Server) applyPayment(ctx context.Context, tid, paymentID string) (map[s
 	amount := int64(num(pay["amount_paise"]))
 	var number string
 	if pay["document_id"] != nil {
-		s.DB.QueryRow(ctx, `update documents set paid_paise = paid_paise + $3, status = case when paid_paise + $3 >= total_paise then 'paid' else 'partial' end
-			where id=$1 and tenant_id=$2 returning number`, pay["document_id"], tid, amount).Scan(&number)
+		// Only an open invoice takes a payment, and never more than is due, even when two
+		// payments arrive at the same moment.
+		err := s.DB.QueryRow(ctx, `update documents set paid_paise = paid_paise + $3, status = case when paid_paise + $3 >= total_paise then 'paid' else 'partial' end
+			where id=$1 and tenant_id=$2 and status in ('issued','partial') and paid_paise + $3 <= total_paise returning number`, pay["document_id"], tid, amount).Scan(&number)
+		if err != nil {
+			if str(pay["provider"]) == "manual" {
+				s.DB.Exec(ctx, `update payments set status='cancelled' where id=$1`, pay["id"])
+				return nil, Err(409, "overpaid", "That's more than what's still due on this invoice")
+			}
+			// Money already came in through the provider: keep the record, don't touch the invoice, tell the owner.
+			s.DB.QueryRow(ctx, `select number from documents where id=$1`, pay["document_id"]).Scan(&number)
+			s.Notify(ctx, tid, nil, "Extra payment received "+gst.FormatINR(amount), "Invoice "+number+" was already paid or cancelled. Refund it or keep it as credit.", "/payments")
+		}
 	}
 	if fl["cashbook"] {
 		mode := str(pay["method"])

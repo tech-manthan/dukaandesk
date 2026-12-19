@@ -439,6 +439,9 @@ func (s *Server) mountCore(rt *router) {
 		if err := readJSON(r, &in); err != nil {
 			return nil, err
 		}
+		if len(in.Ops) > maxSyncOps {
+			return nil, BadRequest(fmt.Sprintf("Send at most %d changes at a time", maxSyncOps))
+		}
 		return withStatus(200, s.applySync(r.Context(), C(r), in.Ops)), nil
 	}, body(map[string]any{"ops": []SyncOp{{OpID: "uuid", Entity: "contacts", Action: "create", Data: map[string]any{"name": "Ravi"}}}}))
 	rt.handle("GET", "/sync/pull", "languages_offline", "Changes since a time, for the offline copy on the phone", func(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -488,6 +491,9 @@ type SyncOp struct {
 // so the phone can resend safely after a bad connection.
 func (s *Server) applySync(ctx context.Context, c *Ctx, ops []SyncOp) map[string]any {
 	results := []map[string]any{}
+	if len(ops) > maxSyncOps {
+		return map[string]any{"error": "too_many", "message": fmt.Sprintf("Send at most %d changes at a time", maxSyncOps)}
+	}
 	for _, op := range ops {
 		if op.OpID == "" {
 			results = append(results, map[string]any{"op_id": "", "ok": false, "error": "op_id missing"})
@@ -757,3 +763,6 @@ func (s *Server) checkBranch(ctx context.Context, c *Ctx, id *string) error {
 	}
 	return nil
 }
+
+// maxSyncOps caps one /sync call so a single request can't tie up the server.
+const maxSyncOps = 500

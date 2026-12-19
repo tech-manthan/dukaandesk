@@ -31,6 +31,7 @@ type Config struct {
 	WebhookSecret []byte // signs incoming provider webhooks; never the same as JWTSecret
 	APIBaseURL    string // where this API is reachable, for webhook URLs
 	TrustProxy    bool   // believe X-Forwarded-For (only behind our own proxy)
+	Production    bool   // APP_ENV=production: test-only pages such as the mock checkout are off
 	PublicBaseURL string // where the web app runs, for portal, booking and payment links
 	BackupDir     string
 	DataRegion    string

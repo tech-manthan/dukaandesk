@@ -58,6 +58,10 @@ func main() {
 				os.Exit(1)
 			}
 		}
+		if os.Getenv("ALLOW_MOCK_PROVIDERS") != "1" {
+			slog.Error("production needs real WhatsApp, SMS and payment adapters; set ALLOW_MOCK_PROVIDERS=1 only for a staging copy")
+			os.Exit(1)
+		}
 		if len(secret) < 32 || len(whSecret) < 32 {
 			slog.Error("JWT_SECRET and WEBHOOK_SECRET need at least 32 characters")
 			os.Exit(1)
@@ -68,6 +72,7 @@ func main() {
 		WebhookSecret: []byte(whSecret),
 		APIBaseURL:    apiBase,
 		TrustProxy:    os.Getenv("TRUST_PROXY") == "1",
+		Production:    os.Getenv("APP_ENV") == "production",
 		PublicBaseURL: env("PUBLIC_BASE_URL", "http://localhost:3000"),
 		BackupDir:     env("BACKUP_DIR", "./data/backups"),
 		DataRegion:    os.Getenv("DATA_REGION"),

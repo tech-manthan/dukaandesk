@@ -41,7 +41,7 @@ cd apps/mobile && flutter run --dart-define=API_URL=http://10.0.2.2:8080
 Demo sign-ins (from `seed`):
 - Owner `owner@gupta.demo` / `demo12345` (Gupta Electronics, Indore, Pro plan)
 - Sales `rahul@gupta.demo`, manager `priya@gupta.demo` (same password)
-- Super-admin `admin@dukaandesk.local` / `admin12345` (change with `SUPERADMIN_EMAIL` / `SUPERADMIN_PASSWORD`)
+- Super-admin `admin@dukaandesk.local` / `admin12345` (change with `SUPERADMIN_EMAIL` / `SUPERADMIN_PASSWORD`). The first sign-in asks you to set up two-factor with an authenticator app (Google Authenticator, Authy, 1Password…); keep the recovery codes it shows.
 - Public pages: `http://localhost:3000/book/gupta-electronics`, lead form and portal links from the app.
 
 ## Configuration (API)
@@ -54,10 +54,14 @@ Demo sign-ins (from `seed`):
 | `JWT_SECRET`, `WEBHOOK_SECRET` | dev values | required (32+ chars) when `APP_ENV=production` |
 | `CORS_ORIGINS` | web origin, desktop, localhost:3000 | comma-separated allow-list |
 | `TRUST_PROXY` | off | set `1` only behind your own reverse proxy |
+| `REDIS_URL` | none | share rate limits across API copies (e.g. `redis://localhost:6379/0`); without it each copy counts on its own |
+| `APP_ENV` | development | `production` turns off the test checkout page and refuses development secrets and mock providers (`ALLOW_MOCK_PROVIDERS=1` for a staging copy) |
 | `JOBS` | on | `off` stops the reminders/backup scheduler |
 | `BACKUP_DIR`, `FILES_DIR`, `DATA_REGION` | `./data/...` | backups and uploads |
 
-`APP_ENV=production` refuses to start with development secrets and won't run the demo seed.
+`APP_ENV=production` refuses to start with development secrets or mock providers and won't run the demo seed.
+
+The web app signs in with an httpOnly cookie and a CSRF token; serve the web app and the API on the same site (for example `app.example.in` and `api.example.in`) over HTTPS so the cookie is `Secure`.
 
 ## Tests
 
