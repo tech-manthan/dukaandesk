@@ -145,6 +145,7 @@ func (s *Server) mountMFA(rt *router) {
 			s.mfaFailed(r.Context(), u.ID)
 			return nil, Err(401, "bad_code", "That code isn't right")
 		}
+		s.cancelOpenResets(r.Context(), u.ID)
 		return s.finishLogin(r.Context(), w, r, u, sessionMode(in.Session), in.Remember, method)
 	}, public)
 
@@ -227,6 +228,9 @@ func (s *Server) mountMFA(rt *router) {
 		}
 		if c.User.Role == "superadmin" {
 			return nil, Forbidden("Super-admins must keep two-factor sign-in on")
+		}
+		if c.Tenant != nil && c.Tenant.RequireMFA {
+			return nil, Forbidden("Your business requires two-factor sign-in for everyone")
 		}
 		if err := s.limited(r, "auth-mfa"); err != nil {
 			return nil, err

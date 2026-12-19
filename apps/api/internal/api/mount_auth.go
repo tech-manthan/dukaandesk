@@ -206,8 +206,9 @@ func (s *Server) mountAuth(rt *router) {
 		var hash string
 		var ub []byte
 		var locked bool
-		var mfa bool
-		err := s.DB.QueryRow(r.Context(), `select password_hash, `+userJSON+`, coalesce(locked_until > now(), false), totp_enabled from users u where email=$1 and active`, email).Scan(&hash, &ub, &locked, &mfa)
+		var mfa, required bool
+		err := s.DB.QueryRow(r.Context(), `select password_hash, `+userJSON+`, coalesce(locked_until > now(), false), totp_enabled,
+			coalesce((select require_mfa from tenants t where t.id=u.tenant_id), false) from users u where email=$1 and active`, email).Scan(&hash, &ub, &locked, &mfa, &required)
 		if err != nil {
 			auth.CheckPassword(dummyHash, in.Password) // same work as a real check, so timing doesn't reveal which emails exist
 			return nil, Err(401, "bad_login", "Email or password is wrong")
@@ -222,7 +223,7 @@ func (s *Server) mountAuth(rt *router) {
 		s.DB.Exec(r.Context(), `update users set failed_logins=0, locked_until=null where email=$1`, email)
 		u := &User{}
 		json.Unmarshal(ub, u)
-		if mfa || u.Role == "superadmin" {
+		if mfa || required || u.Role == "superadmin" {
 			// Password was right; the second factor (or setting it up, for super-admins) comes next.
 			mt, err := s.mfaToken(u)
 			if err != nil {

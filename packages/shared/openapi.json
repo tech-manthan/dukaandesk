@@ -151,6 +151,164 @@
         "x-super-admin": true
       }
     },
+    "/api/admin/mfa-resets": {
+      "get": {
+        "operationId": "getAdminMfaResets",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Support resets of two-factor (?status=pending|waiting|done|cancelled|failed)",
+        "tags": [
+          "super_admin"
+        ],
+        "x-super-admin": true
+      }
+    },
+    "/api/admin/mfa-resets/{id}/cancel": {
+      "post": {
+        "operationId": "postAdminMfaResetsIdCancel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "OK"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Cancel an open support reset",
+        "tags": [
+          "super_admin"
+        ],
+        "x-super-admin": true
+      }
+    },
+    "/api/admin/mfa-resets/{id}/complete": {
+      "post": {
+        "operationId": "postAdminMfaResetsIdComplete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "OK"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "After the waiting period: turn off the person's two-factor so they can set it up again (needs your own code)",
+        "tags": [
+          "super_admin"
+        ],
+        "x-super-admin": true
+      }
+    },
+    "/api/admin/mfa-resets/{id}/verify": {
+      "post": {
+        "operationId": "postAdminMfaResetsIdVerify",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "OK"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Enter the code the person read back; starts the waiting period they can cancel in",
+        "tags": [
+          "super_admin"
+        ],
+        "x-super-admin": true
+      }
+    },
     "/api/admin/outbox": {
       "get": {
         "operationId": "getAdminOutbox",
@@ -515,6 +673,55 @@
           }
         },
         "summary": "Open a business as its owner for support (logged, 1 hour)",
+        "tags": [
+          "super_admin"
+        ],
+        "x-super-admin": true
+      }
+    },
+    "/api/admin/users/{id}/reset-2fa": {
+      "post": {
+        "operationId": "postAdminUsersIdReset2fa",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "code": "",
+                "reason": ""
+              },
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "OK"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Start a support reset of two-factor: sends a code to the phone on file, which the person reads back to you (needs your own code)",
         "tags": [
           "super_admin"
         ],
@@ -1294,6 +1501,114 @@
           }
         },
         "summary": "Sign out on every device",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/auth/password/forgot": {
+      "post": {
+        "operationId": "postAuthPasswordForgot",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "email": ""
+              },
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "OK"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [],
+        "summary": "Email a link to choose a new password (the answer is the same whether or not the email has an account)",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/auth/password/reset": {
+      "post": {
+        "operationId": "postAuthPasswordReset",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "OK"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [],
+        "summary": "Choose a new password with the link from the email. Signs out every device; two-factor stays on.",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/auth/password/reset/check": {
+      "post": {
+        "operationId": "postAuthPasswordResetCheck",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "OK"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [],
+        "summary": "Say whether a password reset link still works",
         "tags": [
           "auth"
         ]
@@ -6331,6 +6646,41 @@
         ]
       }
     },
+    "/api/public/mfa-reset/cancel": {
+      "post": {
+        "operationId": "postPublicMfaResetCancel",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "OK"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [],
+        "summary": "Cancel a support reset of your two-factor with the link from the email or text",
+        "tags": [
+          "public"
+        ]
+      }
+    },
     "/api/public/mock-checkout/{ref}": {
       "get": {
         "operationId": "getPublicMockCheckoutRef",
@@ -7057,6 +7407,59 @@
         ]
       }
     },
+    "/api/security": {
+      "get": {
+        "operationId": "getSecurity",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Two-factor status for the business: whether it's required and who has it on",
+        "tags": [
+          "platform"
+        ]
+      }
+    },
+    "/api/security/require-2fa": {
+      "put": {
+        "operationId": "putSecurityRequire2fa",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Owner only: require two-factor sign-in for everyone in the business (needs your own code)",
+        "tags": [
+          "platform"
+        ]
+      }
+    },
     "/api/settings": {
       "get": {
         "operationId": "getSettings",
@@ -7238,6 +7641,51 @@
           "staff"
         ],
         "x-feature-flag": "staff",
+        "x-permission": "staff"
+      }
+    },
+    "/api/staff/{id}/reset-2fa": {
+      "post": {
+        "operationId": "postStaffIdReset2fa",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "OK"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Turn off a team member's two-factor after they lose their phone (needs your password, and your code if you use two-factor)",
+        "tags": [
+          "platform"
+        ],
         "x-permission": "staff"
       }
     },

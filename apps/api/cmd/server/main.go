@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -79,6 +80,19 @@ func main() {
 	}
 	if o := os.Getenv("CORS_ORIGINS"); o != "" {
 		cfg.CORSOrigins = strings.Split(o, ",")
+	}
+	// How long a support reset of two-factor waits so the person can cancel it.
+	if v := os.Getenv("MFA_RESET_DELAY_HOURS"); v != "" {
+		h, err := strconv.ParseFloat(v, 64)
+		if err != nil || h <= 0 {
+			slog.Error("MFA_RESET_DELAY_HOURS must be a number of hours above 0")
+			os.Exit(1)
+		}
+		if cfg.Production && h < 1 {
+			slog.Error("MFA_RESET_DELAY_HOURS must be at least 1 in production")
+			os.Exit(1)
+		}
+		cfg.MFAResetDelay = time.Duration(h * float64(time.Hour))
 	}
 	ad := adapters.Mocks(apiBase, []byte(whSecret), adapters.LocalStorage{Dir: env("FILES_DIR", "./data/files")})
 

@@ -6,9 +6,15 @@ import '../core/api_client.dart';
 import '../state/app_state.dart';
 import '../theme/dukaandesk_theme.dart';
 import '../widgets/common.dart';
+import 'forgot_password_screen.dart';
+import 'mfa_setup_view.dart';
 
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key});
+  const LoginScreen({super.key, this.openLink});
+
+  /// Opens the otpauth:// link during two-factor setup (tests pass a fake).
+  final LinkOpener? openLink;
+
   @override
   State<LoginScreen> createState() => _LoginScreenState();
 }
@@ -25,6 +31,9 @@ class _LoginScreenState extends State<LoginScreen> {
   /// Second step: the password was right and two-factor is on.
   bool mfaStep = false;
   bool useRecovery = false;
+
+  /// The business asks for two-factor and it isn't set up yet: set it up here.
+  bool setupStep = false;
 
   @override
   void initState() {
@@ -68,7 +77,7 @@ class _LoginScreenState extends State<LoginScreen> {
           });
         case LoginStep.mfaSetupRequired:
           password.clear();
-          setState(() => error = app.strings.t('login.mfa_setup_web'));
+          setState(() => setupStep = true);
       }
     } on ApiException catch (e) {
       setState(() => error = e.message);
@@ -84,9 +93,14 @@ class _LoginScreenState extends State<LoginScreen> {
     code.clear();
     setState(() {
       mfaStep = false;
+      setupStep = false;
       useRecovery = false;
       error = message;
     });
+  }
+
+  void _forgot() {
+    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ForgotPasswordScreen(initialEmail: email.text)));
   }
 
   Future<void> _verify() async {
@@ -118,7 +132,7 @@ class _LoginScreenState extends State<LoginScreen> {
         case 'mfa_expired':
           _backToPassword(app.strings.t('login.mfa_expired'));
         case 'mfa_setup_required':
-          _backToPassword(app.strings.t('login.mfa_setup_web'));
+          _backToPassword(app.strings.t('login.mfa_setup_again'));
         default:
           setState(() => error = e.message);
       }
@@ -210,17 +224,22 @@ class _LoginScreenState extends State<LoginScreen> {
                         textAlign: TextAlign.center,
                         style: const TextStyle(color: DD.muted),
                       ),
-                      if (app.sessionExpired)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 8),
+                      if (app.sessionExpired && !setupStep)
+                        Container(
+                          key: const Key('signed-out-note'),
+                          margin: const EdgeInsets.only(top: 12),
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(color: DD.warningTint, borderRadius: BorderRadius.circular(10)),
                           child: Text(
-                            s('offline.session_expired'),
+                            s(app.signOutReason == SignOutReason.mfaSetupRequired ? 'login.note_mfa_setup' : 'login.note_signed_out'),
                             textAlign: TextAlign.center,
                             style: const TextStyle(color: DD.warningInk),
                           ),
                         ),
                       const SizedBox(height: 20),
-                      if (mfaStep)
+                      if (setupStep)
+                        MfaSetupView(onCancel: _backToPassword, openLink: widget.openLink)
+                      else if (mfaStep)
                         ..._mfaFields(context)
                       else ...[
                         TextField(
@@ -258,7 +277,15 @@ class _LoginScreenState extends State<LoginScreen> {
                               style: const TextStyle(color: DD.error),
                             ),
                           ),
-                        const SizedBox(height: 16),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton(
+                            key: const Key('login-forgot'),
+                            onPressed: busy ? null : _forgot,
+                            child: Text(s('login.forgot')),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
                         FilledButton(key: const Key('login-go'), onPressed: busy ? null : _go, child: Text(s('login.button'))),
                         TextButton(
                           onPressed: () => setState(() => showServer = !showServer),

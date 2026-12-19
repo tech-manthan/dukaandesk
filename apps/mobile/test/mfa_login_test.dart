@@ -113,12 +113,13 @@ void main() {
       expect(h.app.signedIn, isFalse);
     });
 
-    test('a super-admin without two-factor is told to set it up on the web', () async {
+    test('two-factor not set up yet: the ticket is kept for the setup step, no session', () async {
       mfa = MfaServer(h.server, setupRequired: true);
       final step = await h.app.login('admin@dukaandesk.in', 'demo12345');
       expect(step, LoginStep.mfaSetupRequired);
-      expect(h.app.mfaPending, isFalse);
+      expect(h.app.mfaPending, isTrue);
       expect(h.app.signedIn, isFalse);
+      expect(await h.app.tokens.read(), isNull);
     });
 
     test('signing in as someone else wipes the previous person\'s data', () async {
@@ -228,15 +229,17 @@ void main() {
       await tester.runAsync(h.close);
     });
 
-    testWidgets('setup required shows the web-app message', (tester) async {
+    testWidgets('setup required opens the setup step, not the code step', (tester) async {
       final (h, _) = await boot(tester, setup: true);
+      h.server.routes['POST /api/auth/2fa/setup'] =
+          (req) => _json({'secret': 'JBSWY3DPEHPK3PXP', 'otpauth_url': 'otpauth://totp/DukaanDesk:admin%40dukaandesk.in?secret=JBSWY3DPEHPK3PXP'});
       await tester.pumpWidget(DukaanDeskApp(app: h.app));
       await tester.pumpAndSettle();
       await tester.enterText(find.byKey(const Key('login-email')), 'admin@dukaandesk.in');
       await tester.enterText(find.byKey(const Key('login-password')), 'demo12345');
       await tester.tap(find.byKey(const Key('login-go')));
       await settle(tester);
-      expect(find.text('Sign in to the web app to set up two-factor first.'), findsOneWidget);
+      expect(find.byKey(const Key('setup-title')), findsOneWidget);
       expect(find.byKey(const Key('mfa-code')), findsNothing);
       expect(h.app.signedIn, isFalse);
       await tester.runAsync(h.close);

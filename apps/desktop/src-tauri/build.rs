@@ -12,6 +12,7 @@ fn main() {
             "print_html",
             "save_token",
             "load_token",
+            "end_session",
         ]),
     ))
     .expect("failed to run tauri-build");

@@ -135,6 +135,12 @@
           "markdownDescription": "Enables the cache_put command without any pre-configured scope."
         },
         {
+          "description": "Enables the end_session command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-end-session",
+          "markdownDescription": "Enables the end_session command without any pre-configured scope."
+        },
+        {
           "description": "Enables the load_token command without any pre-configured scope.",
           "type": "string",
           "const": "allow-load-token",
@@ -181,6 +187,12 @@
           "type": "string",
           "const": "deny-cache-put",
           "markdownDescription": "Denies the cache_put command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the end_session command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-end-session",
+          "markdownDescription": "Denies the end_session command without any pre-configured scope."
         },
         {
           "description": "Denies the load_token command without any pre-configured scope.",

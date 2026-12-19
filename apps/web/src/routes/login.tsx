@@ -11,12 +11,26 @@ import { isEmail } from '~/lib/format'
 import { useI18n } from '~/lib/i18n'
 
 export const Route = createFileRoute('/login')({
-  validateSearch: (s: Record<string, unknown>): { redirect?: string; expired?: number } => ({
-    redirect: (() => { const r = safeInternalPath(s.redirect); return r && !/^\/(login|signup|admin)\b/.test(r) ? r : undefined })(),
+  validateSearch: (s: Record<string, unknown>): LoginSearch => ({
+    redirect: (() => { const r = safeInternalPath(s.redirect); return r && !/^\/(login|signup|admin|reset-password|forgot-password|cancel-reset)\b/.test(r) ? r : undefined })(),
     expired: s.expired ? 1 : undefined,
+    why: s.why === 'mfa' ? 'mfa' : undefined,
+    reset: s.reset === 'mfa' || s.reset === 'done' ? s.reset : undefined,
   }),
   component: Login,
 })
+
+export interface LoginSearch { redirect?: string; expired?: number; why?: 'mfa'; reset?: 'done' | 'mfa' }
+
+/** The note at the top of the sign-in page: why the person is here again. */
+export function loginNote(s: Pick<LoginSearch, 'expired' | 'why' | 'reset'>): { tone: 'amber' | 'green'; text: string } | null {
+  if (s.reset) return { tone: 'green', text: s.reset === 'mfa'
+    ? 'Your new password is saved and every device was signed out. Sign in with it. You’ll still need the 6-digit code from your authenticator app.'
+    : 'Your new password is saved and every device was signed out. Sign in with your new password.' }
+  if (s.why === 'mfa') return { tone: 'amber', text: 'Your business now asks everyone to use two-factor sign-in. Sign in again and we’ll help you set it up. It takes a minute.' }
+  if (s.expired) return { tone: 'amber', text: 'Your session ended. Please sign in again.' }
+  return null
+}
 
 type LoginAnswer = SessionAnswer & { mfa_required?: boolean; mfa_setup_required?: boolean; mfa_token?: string }
 type Step = { kind: 'password' } | { kind: 'code'; mfaToken: string } | { kind: 'setup'; mfaToken: string }
@@ -26,7 +40,9 @@ const sessionField = () => (auth.mode() === 'cookie' ? { session: 'cookie' as co
 
 function Login() {
   const { t } = useI18n()
-  const { redirect, expired } = Route.useSearch()
+  const search = Route.useSearch()
+  const { redirect } = search
+  const note = loginNote(search)
   const navigate = useNavigate()
   const qc = useQueryClient()
   const [email, setEmail] = useState('')
@@ -92,7 +108,7 @@ function Login() {
         {step.kind === 'password' && (<>
           <h1 className="m-0 text-[24px] font-semibold">{t('login.title', undefined, 'Sign in to DukaanDesk')}</h1>
           <p className="m-0 mt-1 text-[14px] text-muted">Your shop's customers, bills and dues in one place.</p>
-          {expired && !info && <div className="mt-4"><Notice tone="amber">Your session ended. Please sign in again.</Notice></div>}
+          {note && !info && <div className="mt-4" data-testid="login-note"><Notice tone={note.tone}>{note.text}</Notice></div>}
           {info && <div className="mt-4"><Notice tone="amber">{info}</Notice></div>}
           {err && <div className="mt-4"><Notice tone="red">{err}</Notice></div>}
           <form onSubmit={submit} noValidate className="mt-4 flex flex-col gap-3">
@@ -102,6 +118,7 @@ function Login() {
             <Field label={t('login.password', undefined, 'Password')} error={fieldErr.password}>
               <Input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} maxLength={200} required />
             </Field>
+            <Link to="/forgot-password" className="-mt-1 self-end text-[13px] font-semibold">Forgot password?</Link>
             <Check label={t('login.remember')} checked={remember} onChange={setRemember} />
             <p className="m-0 -mt-1 text-[12px] text-muted">Only tick this on your own computer. Otherwise you are signed out when you close the browser.</p>
             <Button type="submit" variant="primary" busy={busy} className="mt-1 w-full">{t('action.signin')}</Button>
@@ -126,7 +143,7 @@ function Login() {
 
         {setupToken && (<>
           <h1 className="m-0 text-[24px] font-semibold">Set up two-factor sign-in</h1>
-          <p className="m-0 mt-1 mb-4 text-[14px] text-muted">Super-admin accounts need a code from an authenticator app every time they sign in. This takes a minute, once.</p>
+          <p className="m-0 mt-1 mb-4 text-[14px] text-muted">Your account needs a 6-digit code from an authenticator app every time you sign in. Setting it up takes a minute, once. After that, a stolen password alone can’t open your account.</p>
           <TwoFactorSetup
             start={() => api.post<SetupStart>('/auth/2fa/setup', { mfa_token: setupToken }, { token: 'none' })}
             enable={(c) => api.post<SessionAnswer & SetupDone>('/auth/2fa/enable', { mfa_token: setupToken, code: c, remember, ...sessionField() }, { token: 'none' })}

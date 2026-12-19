@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -51,6 +52,50 @@ func (m MockMessenger) Send(ctx context.Context, msg Message) (SendResult, error
 		return SendResult{}, fmt.Errorf("no %s address for this contact", msg.Channel)
 	}
 	return SendResult{Provider: "mock-" + msg.Channel, ProviderRef: "mock_" + randHex(8), Status: "sent"}, nil
+}
+
+// Recorder wraps another messenger and keeps a copy of each message it was asked to send.
+// Tests use it to read what a real provider would have delivered (the outbox keeps
+// secrets such as reset links hidden).
+type Recorder struct {
+	Next Messenger
+	mu   sync.Mutex
+	Sent []Message
+}
+
+func (r *Recorder) Send(ctx context.Context, msg Message) (SendResult, error) {
+	r.mu.Lock()
+	r.Sent = append(r.Sent, msg)
+	r.mu.Unlock()
+	if r.Next == nil {
+		return MockMessenger{}.Send(ctx, msg)
+	}
+	return r.Next.Send(ctx, msg)
+}
+
+// Last returns the newest message sent to an address, or false.
+func (r *Recorder) Last(to string) (Message, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := len(r.Sent) - 1; i >= 0; i-- {
+		if r.Sent[i].To == to {
+			return r.Sent[i], true
+		}
+	}
+	return Message{}, false
+}
+
+// Count says how many messages went to an address.
+func (r *Recorder) Count(to string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, m := range r.Sent {
+		if m.To == to {
+			n++
+		}
+	}
+	return n
 }
 
 // ---- payments (UPI links and QR) ----

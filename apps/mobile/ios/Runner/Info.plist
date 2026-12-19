@@ -60,6 +60,7 @@
 		<string>tel</string>
 		<string>upi</string>
 		<string>https</string>
+		<string>otpauth</string>
 	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>

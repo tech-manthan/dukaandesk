@@ -55,7 +55,9 @@ function pageHeaders(pathname, nonce) {
   if (!embed) h['X-Frame-Options'] = 'DENY'
   // Each page carries its own nonce, so pages are never shared from a cache.
   h['Cache-Control'] = 'private, no-cache'
-  if (pathname.startsWith('/portal/')) { h['Referrer-Policy'] = 'no-referrer'; h['Cache-Control'] = 'no-store' }
+  // Portal links are secrets; the reset and cancel pages read a secret from the #fragment (never sent
+  // here), and are never cached or sent on as a referrer either.
+  if (pathname.startsWith('/portal/') || /^\/(reset-password|cancel-reset|forgot-password)\/?$/.test(pathname)) { h['Referrer-Policy'] = 'no-referrer'; h['Cache-Control'] = 'no-store' }
   return h
 }
 

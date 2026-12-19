@@ -8,7 +8,7 @@ export const isSyncEntity = (e: string): e is SyncEntity => (SYNC_ENTITIES as st
 
 export interface OfflineStatus { online: boolean; pending: number; last_sync: string | null }
 export interface QueuedOp { op_id: string; entity: SyncEntity; action: 'create' | 'update' | 'delete'; id?: string; data: Record<string, unknown> }
-export interface SyncResult { pushed: number; pulled: number; errors: string[] }
+export interface SyncResult { pushed: number; pulled: number; errors: string[]; session_ended?: boolean; end_reason?: string }
 
 type Invoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>
 
@@ -88,6 +88,35 @@ export const desktop = {
     if (!isTauri()) return null
     return (await invoke<string | null>('load_token')) ?? null
   },
+  /** The server ended the session (401): forget the saved token but keep the offline copy and
+   *  its queued changes (unlike saveToken(null), which wipes them). Returns changes still queued. */
+  async endSession(): Promise<number> {
+    if (!isTauri()) return 0
+    const pending = await invoke<number>('end_session')
+    setStatus({ pending: typeof pending === 'number' ? pending : status.pending })
+    return pending
+  },
+}
+
+const SYNC_EVENT = 'sync://status'
+interface SyncEvent { source: string; online: boolean; pending: number; last_sync: string | null; session_ended?: boolean; end_reason?: string }
+
+/**
+ * Desktop only: follows the Rust side's sync status (background sync every minute). When a sync
+ * finds the session ended, `onEnded` runs so the app can show the sign-in screen.
+ */
+export function watchDesktopSync(onEnded: (reason: string) => void): () => void {
+  if (!isTauri()) return () => undefined
+  let stop: (() => void) | null = null
+  let dead = false
+  import('@tauri-apps/api/event').then(({ listen }) => listen<SyncEvent>(SYNC_EVENT, (e) => {
+    const p = e.payload
+    if (p && typeof p === 'object') {
+      setStatus({ online: !!p.online, pending: Number(p.pending) || 0, last_sync: p.last_sync ?? null })
+      if (p.session_ended) onEnded(typeof p.end_reason === 'string' ? p.end_reason : 'unauthorized')
+    }
+  })).then((un) => { if (dead) un(); else stop = un }).catch(() => undefined)
+  return () => { dead = true; stop?.() }
 }
 
 export interface ListResult<T> { items: T[]; total: number; offline?: boolean }

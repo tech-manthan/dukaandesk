@@ -25,7 +25,7 @@ beforeAll(async () => {
 })
 afterAll(() => { server?.kill() })
 
-const PAGES = ['/login', '/signup', '/dashboard', '/admin', '/settings?tab=security', '/book/gupta-electronics', '/portal/aaaaaaaaaaaaaaaaaaaaaaaa', '/f/somekey/embed', '/no-such-page']
+const PAGES = ['/login', '/signup', '/forgot-password', '/reset-password', '/cancel-reset', '/admin/mfa-resets', '/dashboard', '/admin', '/settings?tab=security', '/book/gupta-electronics', '/portal/aaaaaaaaaaaaaaaaaaaaaaaa', '/f/somekey/embed', '/no-such-page']
 
 function nonceOf(csp: string): string {
   const m = /script-src ([^;]+)/.exec(csp)
@@ -65,6 +65,16 @@ describe('SSR pages carry a per-response CSP nonce', () => {
       expect(html).not.toMatch(/javascript:/i)
     })
   }
+  it('reset and cancel pages are never cached or sent on as a referrer', async () => {
+    for (const path of ['/reset-password', '/cancel-reset', '/forgot-password']) {
+      const r = await fetch(base + path)
+      expect(r.status).toBe(200)
+      expect(r.headers.get('cache-control')).toBe('no-store')
+      expect(r.headers.get('referrer-policy')).toBe('no-referrer')
+      const html = await r.text()
+      expect(html).not.toMatch(/token=/) // the token lives only in the #fragment, which the server never sees
+    }
+  })
   it('gives every response a new nonce', async () => {
     const seen = new Set<string>()
     for (let i = 0; i < 5; i++) seen.add(nonceOf((await fetch(`${base}/login`)).headers.get('content-security-policy') ?? ''))

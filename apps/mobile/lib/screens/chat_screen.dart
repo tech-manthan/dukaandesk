@@ -43,6 +43,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
     return Scaffold(
       appBar: AppBar(title: Text(s('nav.chats')), automaticallyImplyLeading: false),
       floatingActionButton: FloatingActionButton(
+        heroTag: 'fab-chats', // the tabs live side by side in one route: each FAB needs its own tag
         tooltip: s('chat.pick'),
         onPressed: () async {
           final c = await pickContact(context);

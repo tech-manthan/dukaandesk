@@ -32,6 +32,7 @@ var (
 	h      http.Handler
 	setupE error
 	secret = []byte("test-secret")
+	mail   = &adapters.Recorder{} // every email and text the API sends to people
 )
 
 func setup(t *testing.T) {
@@ -54,6 +55,7 @@ func setup(t *testing.T) {
 		}
 		dir, _ := os.MkdirTemp("", "dd-files")
 		ad := adapters.Mocks("http://api.test/api", secret, adapters.LocalStorage{Dir: dir})
+		ad.Email, ad.SMS = mail, mail
 		srv = api.New(pool, api.Config{JWTSecret: secret, PublicBaseURL: "http://web.test", BackupDir: dir}, ad)
 		setupE = srv.SeedPlatform(ctx, "admin@test.local", "admin12345")
 		h = srv.Handler()

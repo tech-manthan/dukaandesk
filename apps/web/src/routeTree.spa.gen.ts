@@ -12,7 +12,10 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AppRouteImport } from './routes/_app'
 import { Route as AdminRouteImport } from './routes/admin'
+import { Route as CancelResetRouteImport } from './routes/cancel-reset'
+import { Route as ForgotPasswordRouteImport } from './routes/forgot-password'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as SignupRouteImport } from './routes/signup'
 import { Route as AppAppointmentsRouteImport } from './routes/_app.appointments'
 import { Route as AppAssistantRouteImport } from './routes/_app.assistant'
@@ -35,6 +38,7 @@ import { Route as AppStaffRouteImport } from './routes/_app.staff'
 import { Route as AdminIndexRouteImport } from './routes/admin.index'
 import { Route as AdminAuditRouteImport } from './routes/admin.audit'
 import { Route as AdminFlagsRouteImport } from './routes/admin.flags'
+import { Route as AdminMfaResetsRouteImport } from './routes/admin.mfa-resets'
 import { Route as AdminOutboxRouteImport } from './routes/admin.outbox'
 import { Route as AdminPlansRouteImport } from './routes/admin.plans'
 import { Route as AdminSecurityRouteImport } from './routes/admin.security'
@@ -66,9 +70,24 @@ const AdminRoute = AdminRouteImport.update({
   path: '/admin',
   getParentRoute: () => rootRouteImport,
 } as any)
+const CancelResetRoute = CancelResetRouteImport.update({
+  id: '/cancel-reset',
+  path: '/cancel-reset',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ForgotPasswordRoute = ForgotPasswordRouteImport.update({
+  id: '/forgot-password',
+  path: '/forgot-password',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ResetPasswordRoute = ResetPasswordRouteImport.update({
+  id: '/reset-password',
+  path: '/reset-password',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SignupRoute = SignupRouteImport.update({
@@ -181,6 +200,11 @@ const AdminFlagsRoute = AdminFlagsRouteImport.update({
   path: '/flags',
   getParentRoute: () => AdminRoute,
 } as any)
+const AdminMfaResetsRoute = AdminMfaResetsRouteImport.update({
+  id: '/mfa-resets',
+  path: '/mfa-resets',
+  getParentRoute: () => AdminRoute,
+} as any)
 const AdminOutboxRoute = AdminOutboxRouteImport.update({
   id: '/outbox',
   path: '/outbox',
@@ -265,7 +289,10 @@ const FKeyEmbedRoute = FKeyEmbedRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/admin': typeof AdminRouteWithChildren
+  '/cancel-reset': typeof CancelResetRoute
+  '/forgot-password': typeof ForgotPasswordRoute
   '/login': typeof LoginRoute
+  '/reset-password': typeof ResetPasswordRoute
   '/signup': typeof SignupRoute
   '/appointments': typeof AppAppointmentsRoute
   '/assistant': typeof AppAssistantRoute
@@ -287,6 +314,7 @@ export interface FileRoutesByFullPath {
   '/staff': typeof AppStaffRoute
   '/admin/audit': typeof AdminAuditRoute
   '/admin/flags': typeof AdminFlagsRoute
+  '/admin/mfa-resets': typeof AdminMfaResetsRoute
   '/admin/outbox': typeof AdminOutboxRoute
   '/admin/plans': typeof AdminPlansRoute
   '/admin/security': typeof AdminSecurityRoute
@@ -307,7 +335,10 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/cancel-reset': typeof CancelResetRoute
+  '/forgot-password': typeof ForgotPasswordRoute
   '/login': typeof LoginRoute
+  '/reset-password': typeof ResetPasswordRoute
   '/signup': typeof SignupRoute
   '/appointments': typeof AppAppointmentsRoute
   '/assistant': typeof AppAssistantRoute
@@ -329,6 +360,7 @@ export interface FileRoutesByTo {
   '/staff': typeof AppStaffRoute
   '/admin/audit': typeof AdminAuditRoute
   '/admin/flags': typeof AdminFlagsRoute
+  '/admin/mfa-resets': typeof AdminMfaResetsRoute
   '/admin/outbox': typeof AdminOutboxRoute
   '/admin/plans': typeof AdminPlansRoute
   '/admin/security': typeof AdminSecurityRoute
@@ -352,7 +384,10 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/_app': typeof AppRouteWithChildren
   '/admin': typeof AdminRouteWithChildren
+  '/cancel-reset': typeof CancelResetRoute
+  '/forgot-password': typeof ForgotPasswordRoute
   '/login': typeof LoginRoute
+  '/reset-password': typeof ResetPasswordRoute
   '/signup': typeof SignupRoute
   '/_app/appointments': typeof AppAppointmentsRoute
   '/_app/assistant': typeof AppAssistantRoute
@@ -374,6 +409,7 @@ export interface FileRoutesById {
   '/_app/staff': typeof AppStaffRoute
   '/admin/audit': typeof AdminAuditRoute
   '/admin/flags': typeof AdminFlagsRoute
+  '/admin/mfa-resets': typeof AdminMfaResetsRoute
   '/admin/outbox': typeof AdminOutboxRoute
   '/admin/plans': typeof AdminPlansRoute
   '/admin/security': typeof AdminSecurityRoute
@@ -397,7 +433,10 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/admin'
+    | '/cancel-reset'
+    | '/forgot-password'
     | '/login'
+    | '/reset-password'
     | '/signup'
     | '/appointments'
     | '/assistant'
@@ -419,6 +458,7 @@ export interface FileRouteTypes {
     | '/staff'
     | '/admin/audit'
     | '/admin/flags'
+    | '/admin/mfa-resets'
     | '/admin/outbox'
     | '/admin/plans'
     | '/admin/security'
@@ -439,7 +479,10 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/cancel-reset'
+    | '/forgot-password'
     | '/login'
+    | '/reset-password'
     | '/signup'
     | '/appointments'
     | '/assistant'
@@ -461,6 +504,7 @@ export interface FileRouteTypes {
     | '/staff'
     | '/admin/audit'
     | '/admin/flags'
+    | '/admin/mfa-resets'
     | '/admin/outbox'
     | '/admin/plans'
     | '/admin/security'
@@ -483,7 +527,10 @@ export interface FileRouteTypes {
     | '/'
     | '/_app'
     | '/admin'
+    | '/cancel-reset'
+    | '/forgot-password'
     | '/login'
+    | '/reset-password'
     | '/signup'
     | '/_app/appointments'
     | '/_app/assistant'
@@ -505,6 +552,7 @@ export interface FileRouteTypes {
     | '/_app/staff'
     | '/admin/audit'
     | '/admin/flags'
+    | '/admin/mfa-resets'
     | '/admin/outbox'
     | '/admin/plans'
     | '/admin/security'
@@ -528,7 +576,10 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AppRoute: typeof AppRouteWithChildren
   AdminRoute: typeof AdminRouteWithChildren
+  CancelResetRoute: typeof CancelResetRoute
+  ForgotPasswordRoute: typeof ForgotPasswordRoute
   LoginRoute: typeof LoginRoute
+  ResetPasswordRoute: typeof ResetPasswordRoute
   SignupRoute: typeof SignupRoute
   BookSlugRoute: typeof BookSlugRoute
   PortalTokenRoute: typeof PortalTokenRoute
@@ -559,11 +610,32 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/cancel-reset': {
+      id: '/cancel-reset'
+      path: '/cancel-reset'
+      fullPath: '/cancel-reset'
+      preLoaderRoute: typeof CancelResetRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/forgot-password': {
+      id: '/forgot-password'
+      path: '/forgot-password'
+      fullPath: '/forgot-password'
+      preLoaderRoute: typeof ForgotPasswordRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/login': {
       id: '/login'
       path: '/login'
       fullPath: '/login'
       preLoaderRoute: typeof LoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/reset-password': {
+      id: '/reset-password'
+      path: '/reset-password'
+      fullPath: '/reset-password'
+      preLoaderRoute: typeof ResetPasswordRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/signup': {
@@ -718,6 +790,13 @@ declare module '@tanstack/react-router' {
       path: '/flags'
       fullPath: '/admin/flags'
       preLoaderRoute: typeof AdminFlagsRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/mfa-resets': {
+      id: '/admin/mfa-resets'
+      path: '/mfa-resets'
+      fullPath: '/admin/mfa-resets'
+      preLoaderRoute: typeof AdminMfaResetsRouteImport
       parentRoute: typeof AdminRoute
     }
     '/admin/outbox': {
@@ -896,6 +975,7 @@ const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
 interface AdminRouteChildren {
   AdminAuditRoute: typeof AdminAuditRoute
   AdminFlagsRoute: typeof AdminFlagsRoute
+  AdminMfaResetsRoute: typeof AdminMfaResetsRoute
   AdminOutboxRoute: typeof AdminOutboxRoute
   AdminPlansRoute: typeof AdminPlansRoute
   AdminSecurityRoute: typeof AdminSecurityRoute
@@ -907,6 +987,7 @@ interface AdminRouteChildren {
 const AdminRouteChildren: AdminRouteChildren = {
   AdminAuditRoute: AdminAuditRoute,
   AdminFlagsRoute: AdminFlagsRoute,
+  AdminMfaResetsRoute: AdminMfaResetsRoute,
   AdminOutboxRoute: AdminOutboxRoute,
   AdminPlansRoute: AdminPlansRoute,
   AdminSecurityRoute: AdminSecurityRoute,
@@ -921,7 +1002,10 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AppRoute: AppRouteWithChildren,
   AdminRoute: AdminRouteWithChildren,
+  CancelResetRoute: CancelResetRoute,
+  ForgotPasswordRoute: ForgotPasswordRoute,
   LoginRoute: LoginRoute,
+  ResetPasswordRoute: ResetPasswordRoute,
   SignupRoute: SignupRoute,
   BookSlugRoute: BookSlugRoute,
   PortalTokenRoute: PortalTokenRoute,

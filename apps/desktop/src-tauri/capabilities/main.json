@@ -14,6 +14,7 @@
     "allow-sync-now",
     "allow-print-html",
     "allow-save-token",
-    "allow-load-token"
+    "allow-load-token",
+    "allow-end-session"
   ]
 }

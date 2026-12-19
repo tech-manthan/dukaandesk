@@ -46,7 +46,7 @@
             android:name="flutterEmbedding"
             android:value="2" />
     </application>
-    <!-- url_launcher (Android 11+ package visibility): dialler, UPI apps, browser. -->
+    <!-- url_launcher (Android 11+ package visibility): dialler, UPI apps, browser, authenticator apps. -->
     <queries>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
@@ -63,6 +63,11 @@
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
+        </intent>
+        <!-- Authenticator apps (two-factor setup) -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="otpauth" />
         </intent>
     </queries>
 </manifest>

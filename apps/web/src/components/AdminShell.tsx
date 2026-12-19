@@ -12,6 +12,7 @@ const NAV: Array<{ to: string; label: string; icon: IconName }> = [
   { to: '/admin', label: 'Businesses', icon: 'staff' }, { to: '/admin/flags', label: 'Global switches', icon: 'settings' },
   { to: '/admin/plans', label: 'Plans and billing', icon: 'rupee' }, { to: '/admin/usage', label: 'Usage', icon: 'chart' },
   { to: '/admin/audit', label: 'Audit log', icon: 'shield' }, { to: '/admin/outbox', label: 'Outbox', icon: 'send' },
+  { to: '/admin/mfa-resets', label: 'Two-factor resets', icon: 'lock' },
   { to: '/admin/security', label: 'My sign-in', icon: 'lock' },
 ]
 

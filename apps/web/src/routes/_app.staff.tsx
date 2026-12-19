@@ -4,7 +4,10 @@ import { useState, type FormEvent } from 'react'
 import { useCurrentMe } from '~/components/AppShell'
 import { useStaff, type Staff } from '~/components/shared'
 import { Avatar, Bar, Button, Card, Chip, Empty, ErrorBox, Field, Input, Loading, Modal, Notice, PageHeader, Select, Toggle, toast, toastError } from '~/components/ui'
+import { CodeField, codeLooksRight, mfaMessage } from '~/components/TwoFactor'
 import { api, p } from '~/lib/api'
+import { auth } from '~/lib/auth'
+import { canResetStaffMfa } from '~/lib/recovery'
 import { can, isOn } from '~/lib/flags'
 import { fmtTime, inrShort, isEmail, isPhone10, normPhone, paiseToInput, parseRupees, relTime } from '~/lib/format'
 
@@ -21,7 +24,10 @@ function StaffPage() {
   const perf = useQuery({ queryKey: ['staff', 'performance'], queryFn: () => api.get<Perf[]>('/staff/performance'), enabled: can(me.permissions, me.user.role, 'reports') })
   const branches = useQuery({ queryKey: ['branches'], queryFn: () => api.get<{ items: Array<{ id: string; name: string }> }>('/branches'), enabled: isOn(me.flags, 'multi_branch') })
   const [edit, setEdit] = useState<Staff | 'new' | null>(null)
+  const [resetFor, setResetFor] = useState<Staff | null>(null)
   const canStaff = can(me.permissions, me.user.role, 'staff')
+  const inSupport = !!me.impersonated_by || !!auth.impersonation()
+  const viewer = { id: me.user.id, role: me.user.role, canStaff: canStaff && !inSupport }
   const perfById = new Map((perf.data ?? []).map((x) => [x.id, x]))
   const bname = (id?: string | null) => branches.data?.items.find((b) => b.id === id)?.name ?? (id ? '—' : 'All branches')
   const list = staff.data ?? []
@@ -44,7 +50,10 @@ function StaffPage() {
                   <td className="min-w-[160px]">{pct === null ? <span className="text-muted text-[13px]">No sales target</span> : <><div className="text-[12px]">{pct}% of {inrShort(pf!.target_paise)}</div><Bar value={pf!.won_value_paise} max={pf!.target_paise} /></>}</td>
                   <td>{s.active ? <Chip tone="green">Active</Chip> : <Chip>Switched off</Chip>}{s.mfa_enabled && <Chip tone="teal" className="ml-1" small><span title="Two-factor sign-in is on">2FA</span></Chip>}{pf && pf.overdue_tasks > 0 && <Chip tone="red" className="ml-1">{pf.overdue_tasks} overdue</Chip>}</td>
                   <td className="text-muted">{s.last_login_at ? (Date.now() - new Date(s.last_login_at).getTime() < 86_400_000 ? fmtTime(s.last_login_at) : relTime(s.last_login_at)) : '—'}</td>
-                  <td>{canStaff && s.role !== 'owner' && <Button small variant="ghost" onClick={() => setEdit(s)}>Edit</Button>}</td>
+                  <td className="whitespace-nowrap">
+                    {canStaff && s.role !== 'owner' && <Button small variant="ghost" onClick={() => setEdit(s)}>Edit</Button>}
+                    {canResetStaffMfa(viewer, s) && <Button small variant="ghost" onClick={() => setResetFor(s)}>Reset two-factor</Button>}
+                  </td>
                 </tr>
               )
             })}</tbody>
@@ -72,8 +81,49 @@ function StaffPage() {
         </table>
         <p className="m-0 px-4 py-3 text-[12px] text-muted">You can give one person more or less than their role in Edit.</p>
       </Card>
+      {resetFor && <ResetTwoFactor person={resetFor} needCode={!!me.mfa_enabled} onClose={() => setResetFor(null)} />}
       {canStaff && <StaffForm target={edit} onClose={() => setEdit(null)} branches={branches.data?.items ?? []} multiBranch={isOn(me.flags, 'multi_branch')} />}
     </>
+  )
+}
+
+/** A team member lost their phone: turn off their two-factor so they can set it up again. */
+function ResetTwoFactor({ person, needCode, onClose }: { person: Staff; needCode: boolean; onClose: () => void }) {
+  const qc = useQueryClient()
+  const [password, setPassword] = useState('')
+  const [code, setCode] = useState('')
+  const [recovery, setRecovery] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  async function submit(e: FormEvent) {
+    e.preventDefault()
+    if (!password) return setErr('Enter your own password')
+    if (needCode && !codeLooksRight(code, recovery)) return setErr(recovery ? 'A recovery code looks like 7K2Q-9XMD' : 'Type the 6-digit code from your app')
+    setBusy(true); setErr(null)
+    try {
+      await api.post(p`/staff/${person.id}/reset-2fa`, { password, code: needCode ? code : '' })
+      setPassword('')
+      qc.invalidateQueries({ queryKey: ['staff'] }); qc.invalidateQueries({ queryKey: ['security'] })
+      toast(`Two-factor reset for ${person.name}. They set it up again at their next sign-in.`)
+      onClose()
+    } catch (e2) {
+      setErr(mfaMessage(e2)); setCode('') // wrong password, wrong code, or not allowed: the API's words
+    } finally { setBusy(false) }
+  }
+  return (
+    <Modal open onClose={onClose} title={`Reset two-factor for ${person.name}`}>
+      <form noValidate onSubmit={submit} className="flex flex-col gap-3">
+        <p className="m-0 text-[14px]">Use this when {person.name} has lost their phone or changed to a new one.</p>
+        <Notice tone="amber">{person.name} will be signed out on every device right away. At their next sign-in they set up two-factor again on their new phone. Only do this if you are sure it is really them asking.</Notice>
+        <Field label="Your password"><Input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} maxLength={200} autoFocus /></Field>
+        {needCode && (<>
+          <CodeField key={recovery ? 'r' : 'c'} value={code} onChange={setCode} recovery={recovery} label={recovery ? 'Your recovery code' : 'Your 6-digit code'} />
+          <button type="button" className="self-start text-[13px] font-semibold text-[#0B6E69]" onClick={() => { setRecovery((v) => !v); setCode('') }}>{recovery ? 'Use the code from my app' : 'Use a recovery code'}</button>
+        </>)}
+        {err && <div className="text-[13px] text-bad">{err}</div>}
+        <div className="flex justify-end gap-2"><Button onClick={onClose}>Cancel</Button><Button type="submit" variant="danger" busy={busy}>Reset two-factor</Button></div>
+      </form>
+    </Modal>
   )
 }
 

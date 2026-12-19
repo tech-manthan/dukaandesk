@@ -16,6 +16,9 @@ class ApiException implements Exception {
   bool get isFeatureOff => status == 403 && code == 'feature_off';
   bool get isUpgradeNeeded => status == 402;
 
+  /// The business asks everyone to use two-factor sign-in and this person hasn't set it up.
+  bool get isMfaSetupRequired => status == 401 && code == 'mfa_setup_required';
+
   /// 5xx and 429 may work on a retry; 4xx won't.
   bool get isTransient => status >= 500 || status == 429 || status == 408;
 
@@ -48,7 +51,11 @@ class ApiClient {
   final http.Client _client;
   TokenGetter? tokenGetter;
   final Duration timeout;
-  void Function()? onUnauthorized;
+
+  /// Called when a request sent with the session token is answered 401 (the session
+  /// ended: signed out everywhere, password reset, or `mfa_setup_required`). Sign-in
+  /// calls carry no token, so a wrong password or code never lands here.
+  void Function(ApiException error)? onUnauthorized;
 
   /// Bodies bigger than this are refused (a broken or hostile server can't make
   /// the phone run out of memory). /api/sync/pull is the largest normal answer.
@@ -69,13 +76,15 @@ class ApiClient {
   Future<dynamic> get(String path, {Map<String, String>? query}) => _send('GET', path, query: query);
   Future<dynamic> post(String path, [Object? body]) => _send('POST', path, body: body ?? const {});
   Future<dynamic> patch(String path, Object body) => _send('PATCH', path, body: body);
+  Future<dynamic> put(String path, Object body) => _send('PUT', path, body: body);
   Future<dynamic> delete(String path) => _send('DELETE', path);
 
   Future<dynamic> _send(String method, String path, {Map<String, String>? query, Object? body}) async {
     final req = http.Request(method, uri(path, query));
     req.headers['Accept'] = 'application/json';
     final token = tokenGetter == null ? null : await tokenGetter!();
-    if (token != null && token.isNotEmpty) req.headers['Authorization'] = 'Bearer $token';
+    final withToken = token != null && token.isNotEmpty;
+    if (withToken) req.headers['Authorization'] = 'Bearer $token';
     if (body != null) {
       req.headers['Content-Type'] = 'application/json';
       req.body = jsonEncode(body);
@@ -115,7 +124,7 @@ class ApiClient {
       message = status >= 500 ? 'The server had a problem. Try again.' : 'Request failed ($status)';
     }
     final err = ApiException(status, code, message);
-    if (err.isAuth) onUnauthorized?.call();
+    if (err.isAuth && withToken) onUnauthorized?.call(err);
     throw err;
   }
 

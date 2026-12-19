@@ -6,6 +6,7 @@
 pub mod dbkey;
 pub mod error;
 pub mod print;
+pub mod session;
 pub mod store;
 pub mod sync;
 pub mod token;
@@ -15,6 +16,7 @@ use dbkey::KeyStore;
 use error::{Error, Result};
 use serde::Serialize;
 use serde_json::Value;
+use session::{OnSignIn, META_OWNER};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -71,6 +73,47 @@ impl AppState {
         Ok(())
     }
 
+    /// A new session token (sign-in, or a fresh token after turning on two-factor or changing
+    /// the password). The offline copy is kept for the same person and wiped for anyone else.
+    /// Call with `sync_lock` held, so no sync runs while the copy may be replaced.
+    fn adopt_token(&self, token: &str) -> Result<()> {
+        validate::validate_token(token)?;
+        let new_owner = session::owner_of(token);
+        let stored = self.store().meta_get(META_OWNER)?;
+        if session::on_sign_in(stored.as_deref(), new_owner.as_deref()) == OnSignIn::Wipe {
+            let pending = self.store().pending_count().unwrap_or(0);
+            self.wipe_offline_copy()?;
+            if pending > 0 {
+                self.notices
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(format!("{pending} change(s) saved offline by the person signed in before were removed, because someone else signed in."));
+            }
+        }
+        self.store().meta_set(META_OWNER, new_owner.as_deref())?;
+        self.tokens.save(Some(token))
+    }
+
+    /// The server ended the session (401). Forget the token so the app shows the sign-in
+    /// screen and background sync stops, but keep the offline copy and its queued changes
+    /// for when the same person signs in again. `used`: the token that got the 401; a newer
+    /// token saved meanwhile is left alone. Returns how many changes are still queued.
+    fn end_session_keep_copy(&self, used: Option<&str>) -> Result<u64> {
+        let saved = self.tokens.load().ok().flatten();
+        if let Some(saved) = saved.as_deref() {
+            if used.map_or(true, |u| u == saved) {
+                // Older copies have no owner yet: record it before the token goes.
+                if self.store().meta_get(META_OWNER)?.is_none() {
+                    if let Some(o) = session::owner_of(saved) {
+                        self.store().meta_set(META_OWNER, Some(&o))?;
+                    }
+                }
+                self.tokens.clear()?;
+            }
+        }
+        self.store().pending_count()
+    }
+
     /// The API base the app last synced with, or the build-time default.
     fn api_base(&self) -> Option<Url> {
         let saved = self.store().meta_get(META_API_BASE).ok().flatten();
@@ -113,6 +156,10 @@ pub struct SyncStatusEvent {
     pub pushed: usize,
     pub pulled: usize,
     pub errors: Vec<String>,
+    /// The server ended the session: show the sign-in screen (queued changes are kept).
+    pub session_ended: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_reason: Option<String>,
 }
 
 #[tauri::command]
@@ -154,6 +201,9 @@ async fn run_sync(
 ) -> Result<sync::SyncReport> {
     let _guard = state.sync_lock.lock().await;
     let mut report = sync::sync(&state.store, &state.http, &base, token).await?;
+    if report.session_ended {
+        state.end_session_keep_copy(Some(token))?;
+    }
     let mut notices = state.take_notices();
     if !notices.is_empty() {
         notices.append(&mut report.errors);
@@ -175,6 +225,8 @@ async fn run_sync(
             pushed: report.pushed,
             pulled: report.pulled,
             errors: report.errors.clone(),
+            session_ended: report.session_ended,
+            end_reason: report.end_reason.clone(),
         },
     );
     Ok(report)
@@ -199,7 +251,8 @@ async fn save_token(state: State<'_, AppState>, token: Option<String>) -> Result
     match token {
         Some(t) => {
             validate::validate_token(&t)?;
-            state.tokens.save(Some(&t))
+            let _guard = state.sync_lock.lock().await;
+            state.adopt_token(&t)
         }
         None => {
             // Signing out. Give queued changes one last chance with the old session, then
@@ -220,6 +273,14 @@ async fn save_token(state: State<'_, AppState>, token: Option<String>) -> Result
             state.wipe_offline_copy()
         }
     }
+}
+
+/// The API said the session is over (401 after a password reset, or the business now
+/// requires two-factor sign-in). Unlike signing out, the offline copy and queued changes stay.
+#[tauri::command]
+async fn end_session(state: State<'_, AppState>) -> Result<u64> {
+    let _guard = state.sync_lock.lock().await;
+    state.end_session_keep_copy(None)
 }
 
 #[tauri::command]
@@ -682,7 +743,8 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             sync_now,
             print_html,
             save_token,
-            load_token
+            load_token,
+            end_session
         ])
         .run(context)
         .expect("error while running DukaanDesk");
@@ -722,6 +784,75 @@ mod tests {
         assert!(add_print_page(&pages, "<p>y</p>".into()).is_err());
         pages.lock().unwrap().remove(&ids[0]);
         assert!(add_print_page(&pages, "<p>z</p>".into()).is_ok());
+    }
+
+    #[test]
+    fn server_ended_session_keeps_queued_changes_for_the_same_person() {
+        use crate::session::test_token;
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let op = |id: &str| Op {
+            op_id: id.into(),
+            entity: "contacts".into(),
+            action: "create".into(),
+            id: None,
+            data: serde_json::json!({"name": "Asha"}),
+        };
+        let owner_a = test_token(r#"{"uid":"u-1","tid":"t-1","role":"owner","ver":1}"#);
+        state.adopt_token(&owner_a).unwrap();
+        state.store().queue_op(op("o1")).unwrap();
+        state
+            .store()
+            .cache_put("contacts", &[serde_json::json!({"id": "c1", "name": "x"})])
+            .unwrap();
+
+        // 401 (password reset / two-factor now required): signed out, copy kept.
+        assert_eq!(state.end_session_keep_copy(Some(&owner_a)).unwrap(), 1);
+        assert_eq!(state.tokens.load().unwrap(), None, "sign-in screen next");
+        assert_eq!(state.store().cache_count("contacts").unwrap(), 1);
+
+        // Same person signs in again (new token version): the queue is still there to send.
+        let owner_a2 = test_token(r#"{"uid":"u-1","tid":"t-1","role":"owner","ver":2}"#);
+        state.adopt_token(&owner_a2).unwrap();
+        assert_eq!(state.store().pending_count().unwrap(), 1);
+        assert_eq!(
+            state.tokens.load().unwrap().as_deref(),
+            Some(owner_a2.as_str())
+        );
+
+        // A 401 for an older token doesn't sign out the newer session.
+        state.end_session_keep_copy(Some(&owner_a)).unwrap();
+        assert!(state.tokens.load().unwrap().is_some());
+
+        // Someone else signs in on this computer: they get an empty copy.
+        state.end_session_keep_copy(None).unwrap();
+        let other = test_token(r#"{"uid":"u-2","tid":"t-1","role":"sales","ver":1}"#);
+        state.adopt_token(&other).unwrap();
+        assert_eq!(state.store().pending_count().unwrap(), 0);
+        assert_eq!(state.store().cache_count("contacts").unwrap(), 0);
+        let notices = state.take_notices();
+        assert!(
+            notices.iter().any(|n| n.contains("1 change(s)")),
+            "{notices:?}"
+        );
+        assert_eq!(
+            state.store().meta_get(META_OWNER).unwrap().as_deref(),
+            Some("t-1:u-2")
+        );
+    }
+
+    #[test]
+    fn older_copies_without_an_owner_learn_it_before_the_token_goes() {
+        use crate::session::test_token;
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_state(dir.path());
+        let a = test_token(r#"{"uid":"u-1","tid":"t-1","role":"owner","ver":1}"#);
+        state.tokens.save(Some(&a)).unwrap(); // saved by an older version: no owner recorded
+        state.end_session_keep_copy(None).unwrap();
+        assert_eq!(
+            state.store().meta_get(META_OWNER).unwrap().as_deref(),
+            Some("t-1:u-1")
+        );
     }
 
     #[test]

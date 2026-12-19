@@ -134,7 +134,9 @@ export const auth = {
     ready = true
     emit()
   },
-  async clear() {
+  /** Forgets the session. `sessionEnded`: the server ended it (401), not the person; the desktop
+   *  app then keeps its offline copy and queued changes for when the same person signs in again. */
+  async clear(opts: { sessionEnded?: boolean } = {}) {
     token = null
     csrf = null
     user = null
@@ -143,7 +145,7 @@ export const auth = {
     if (isBrowser()) {
       saveSupportMeta(null)
       setWho(null)
-      if (isTauri()) await desktop.saveToken(null).catch(() => undefined)
+      if (isTauri()) await (opts.sessionEnded ? desktop.endSession() : desktop.saveToken(null)).catch(() => undefined)
     }
     emit()
   },

@@ -45,7 +45,8 @@ The web app runs inside Tauri when `'__TAURI_INTERNALS__' in window`. Then it ca
 - `queue_op(op: { op_id, entity, action, id?, data }) -> number` — queue a change made offline (returns pending count).
 - `sync_now(apiBase: string, token: string) -> { pushed: number, pulled: number, errors: string[] }` — push the queue to `/api/sync`, pull `/api/sync/pull`, update the cache.
 - `print_html(html: string) -> null` — print an invoice (HTML from `GET /api/documents/{id}/print`).
-- `save_token(token: string|null)` / `load_token() -> string|null` — keep the session in the OS keychain or the app data dir, not localStorage.
+- `save_token(token: string|null)` / `load_token() -> string|null` — keep the session in the OS keychain or the app data dir, not localStorage. `save_token(null)` is a sign-out: the offline copy (cache + queued changes) is wiped. Saving a token for a different person (other user or business, read from the token's claims) also wipes it; the same person keeps it.
+- `end_session() -> number` — the API ended the session (401: password reset, signed out everywhere, or `mfa_setup_required`). Forgets the token but keeps the offline copy and queued changes for when the same person signs in again; returns how many are queued. `sync_now` and the `sync://status` event also carry `session_ended: true` (+ `end_reason`, the API's error code) after a 401; the Rust side then forgets the token itself and the web app shows the sign-in screen.
 Web side lives in `apps/web/src/lib/desktop.ts`. When not in Tauri, these are no-ops / not used.
 The web app must build to static files for the desktop (`pnpm --filter @dukaandesk/web build:spa` → `apps/web/dist-spa/index.html`), with the API URL from `VITE_API_URL` (default `http://localhost:8080`).
 
@@ -73,3 +74,25 @@ The web app must build to static files for the desktop (`pnpm --filter @dukaande
 **Portal links expire** (default 30 days, business setting `portal_link_days`). An expired link answers **410** `link_expired`; show "This link has expired" with a button that calls `POST /api/public/portal/{token}/new-link {}` (always answers 200 `{ok, message}`; the new link goes to the customer's phone on file, at most once a day). Business side: `POST /api/contacts/{id}/portal-link {send?: bool}` → `{url, sent}` (old link stops working).
 
 **WhatsApp webhook** now needs `X-Timestamp` (unix seconds) and `X-Signature` = hex HMAC-SHA256 of `"<timestamp>.<body>"`; replays → 409.
+
+## Account recovery (password reset, required two-factor, lost phone) — API contract
+
+**Password reset (anyone):**
+- `POST /api/auth/password/forgot {email}` → always 200 `{ok, message}`, the same for unknown emails. The email holds a link `PUBLIC_BASE_URL/reset-password#token=<64 hex>` (token in the fragment, so it never reaches a server). Links work 30 minutes, only the newest works, at most 3 emails per account per hour.
+- `POST /api/auth/password/reset/check {token}` → `{valid}`.
+- `POST /api/auth/password/reset {token, password}` → 200 `{ok, mfa_enabled}` or 400 `reset_invalid` (ran out / used) or 400 `bad_request` (weak password; the link still works). It does not sign in; every device is signed out; two-factor stays on. Send people to the sign-in page afterwards.
+
+**Business-wide two-factor (owner):**
+- `GET /api/security` → `{require_mfa, mfa_enabled, team: [{id, name, role, mfa_enabled}], without_mfa}`. `GET /api/me` → `tenant.require_mfa`.
+- `PUT /api/security/require-2fa {on, code}` (owner only, owner must have two-factor on: 409 `mfa_off`; `code` = their app code or a recovery code; 403 in support sessions) → `{require_mfa, without_mfa}`.
+- While it's on: sign-in for anyone without two-factor answers `{mfa_setup_required: true, mfa_token}` (the same setup flow super-admins use: `/auth/2fa/setup {mfa_token}` then `/auth/2fa/enable {mfa_token, code, session?}`), and every existing session without two-factor gets **401 `mfa_setup_required`** on any business call. The client should then send the person to sign in again, where setup starts. `/auth/2fa/disable` answers 403 while the rule is on.
+
+**Owner resets a team member's two-factor (lost phone):** `POST /api/staff/{id}/reset-2fa {password, code}` (needs `staff` permission; your own password, plus your code if you use two-factor; only the owner can reset an admin; nobody resets the owner or themselves here) → `{ok}`. The person is signed out everywhere and sets two-factor up again at next sign-in.
+
+**Support reset for an owner who lost phone and recovery codes (super-admin):**
+1. `POST /api/admin/users/{id}/reset-2fa {reason, code}` (`reason` 10–500 chars: how they reached you and how you checked who they are; `code` = the super-admin's own app or recovery code) → 201 `{id, status: "pending", sent_to: "sms"|"email", code_expires_in}`. A 6-digit code goes to the phone on file (email if no phone); support never sees it. 409 `reset_open` if one is open.
+2. The person reads the code back. `POST /api/admin/mfa-resets/{id}/verify {code}` → `{status: "waiting", effective_at}`. 5 tries, then the reset closes; 410 `code_expired` after 30 minutes. The person gets an email (and text) with a cancel link `PUBLIC_BASE_URL/cancel-reset#token=<64 hex>`.
+3. After `effective_at` (24 hours by default): `POST /api/admin/mfa-resets/{id}/complete {code}` → `{status: "done"}`. Before that: 409 `not_yet`. Two-factor is turned off and the person is signed out everywhere.
+- `GET /api/admin/mfa-resets?status=` lists them (`status, reason, sent_to, code_attempts, effective_at, user_name, user_email, tenant_name, requested_by, …`). `POST /api/admin/mfa-resets/{id}/cancel`.
+- Public: `POST /api/public/mfa-reset/cancel {token}` → `{cancelled: bool}`. Signing in with two-factor also cancels an open reset.
+- Every step is in the business's activity log (`admin.mfa_reset.*`) and the platform audit log.

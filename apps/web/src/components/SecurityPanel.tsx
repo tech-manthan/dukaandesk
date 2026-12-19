@@ -1,19 +1,21 @@
-// Settings → Security: two-factor sign-in on/off, new recovery codes, sign out everywhere.
+// Settings → Security: two-factor sign-in on/off, new recovery codes, sign out everywhere, and (owner)
+// "Require two-factor for everyone".
 import { useNavigate } from '@tanstack/react-router'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
-import { api } from '~/lib/api'
+import { api, ApiError } from '~/lib/api'
 import { auth, type SessionAnswer } from '~/lib/auth'
+import { requireSwitchBlocked, withoutMfaText, type SecurityState } from '~/lib/recovery'
 import { signOutEverywhere } from '~/lib/session'
 import { CodeField, RecoveryCodes, TwoFactorSetup, codeLooksRight, mfaMessage, type SetupDone, type SetupStart } from './TwoFactor'
-import { Button, Card, Chip, Field, Input, Modal, Notice, toast } from './ui'
+import { Button, Card, Chip, Field, Input, Loading, Modal, Notice, Toggle, toast } from './ui'
 
-export function SecurityPanel({ mfaEnabled, inSupport }: { mfaEnabled: boolean; inSupport: boolean }) {
+export function SecurityPanel({ mfaEnabled, inSupport, isOwner = false, requireMfa = false }: { mfaEnabled: boolean; inSupport: boolean; isOwner?: boolean; requireMfa?: boolean }) {
   const qc = useQueryClient()
   const nav = useNavigate()
   const [modal, setModal] = useState<null | 'on' | 'off' | 'codes'>(null)
   const [busyAll, setBusyAll] = useState(false)
-  const refresh = () => qc.invalidateQueries({ queryKey: ['me'] })
+  const refresh = () => { qc.invalidateQueries({ queryKey: ['me'] }); qc.invalidateQueries({ queryKey: ['security'] }) }
 
   if (inSupport) return <Notice tone="amber">Support sessions can’t change the owner’s sign-in settings.</Notice>
   return (
@@ -26,10 +28,12 @@ export function SecurityPanel({ mfaEnabled, inSupport }: { mfaEnabled: boolean; 
         <div className="flex flex-wrap gap-2">
           {mfaEnabled ? (<>
             <Button onClick={() => setModal('codes')}>New recovery codes</Button>
-            <Button variant="danger" onClick={() => setModal('off')}>Turn off</Button>
+            {!requireMfa && <Button variant="danger" onClick={() => setModal('off')}>Turn off</Button>}
           </>) : <Button variant="primary" icon="lock" onClick={() => setModal('on')}>Turn on two-factor</Button>}
         </div>
+        {mfaEnabled && requireMfa && <p className="m-0 mt-3 text-[13px] text-muted" data-testid="mfa-required-note">Your business asks everyone to use two-factor sign-in, so it can’t be turned off here.{isOwner ? ' Switch off “Require two-factor for everyone” first.' : ''}</p>}
       </Card>
+      {isOwner && <RequireForEveryone mfaEnabled={mfaEnabled} requireMfa={requireMfa} onChanged={refresh} />}
       <Card title="Signed-in devices" sub="Phones, computers and browsers where you are signed in">
         <p className="mt-0 text-[14px]">Lost a phone, or signed in on a shared computer? Sign out everywhere, including here. You’ll need to sign in again.</p>
         <Button variant="danger" icon="logout" busy={busyAll} onClick={async () => {
@@ -51,6 +55,61 @@ export function SecurityPanel({ mfaEnabled, inSupport }: { mfaEnabled: boolean; 
       {modal === 'off' && <TurnOff onClose={() => setModal(null)} onDone={() => { setModal(null); refresh(); toast('Two-factor sign-in is off') }} />}
       {modal === 'codes' && <NewCodes onClose={() => setModal(null)} />}
     </div>
+  )
+}
+
+/** Owner only: ask everyone in the business to use two-factor sign-in (PUT /security/require-2fa). */
+function RequireForEveryone({ mfaEnabled, requireMfa, onChanged }: { mfaEnabled: boolean; requireMfa: boolean; onChanged: () => void }) {
+  const sec = useQuery({ queryKey: ['security'], queryFn: () => api.get<SecurityState>('/security') })
+  const [ask, setAsk] = useState<null | boolean>(null)
+  const on = sec.data?.require_mfa ?? requireMfa
+  const blocked = requireSwitchBlocked({ isOwner: true, ownMfa: sec.data?.mfa_enabled ?? mfaEnabled, inSupport: false })
+  return (
+    <Card title="Require two-factor for everyone" actions={on ? <Chip tone="green">On</Chip> : <Chip>Off</Chip>}
+      sub="Every person in your team must use a code from their phone to sign in">
+      <div className="flex items-start gap-3">
+        <Toggle on={on} disabled={!!blocked} onChange={(v) => setAsk(v)} label="Require two-factor for everyone" />
+        <p className="m-0 text-[14px]">{on
+          ? 'On. Anyone without two-factor is asked to set it up the next time they sign in.'
+          : 'When you switch this on, anyone in your team without two-factor is signed out and must set it up at their next sign-in.'}</p>
+      </div>
+      {blocked && <p className="m-0 mt-2 text-[13px] text-muted" data-testid="require-blocked">{blocked}</p>}
+      <div className="mt-3 text-[14px]" data-testid="without-mfa">
+        {sec.isLoading ? <Loading label="Checking your team…" /> : sec.data ? withoutMfaText(sec.data) : null}
+      </div>
+      {ask !== null && <ConfirmRequire on={ask} onClose={() => setAsk(null)} onDone={(r) => {
+        setAsk(null); onChanged()
+        toast(r.require_mfa ? (r.without_mfa ? `Two-factor is now required. ${r.without_mfa} ${r.without_mfa === 1 ? 'person' : 'people'} will set it up at next sign-in.` : 'Two-factor is now required for everyone.') : 'Two-factor is no longer required')
+      }} />}
+    </Card>
+  )
+}
+
+function ConfirmRequire({ on, onClose, onDone }: { on: boolean; onClose: () => void; onDone: (r: { require_mfa: boolean; without_mfa: number }) => void }) {
+  const [code, setCode] = useState('')
+  const [recovery, setRecovery] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  async function submit(e: FormEvent) {
+    e.preventDefault()
+    if (!codeLooksRight(code, recovery)) return setErr(recovery ? 'A recovery code looks like 7K2Q-9XMD' : 'Type the 6-digit code from your app')
+    setBusy(true); setErr(null)
+    try { onDone(await api.put<{ require_mfa: boolean; without_mfa: number }>('/security/require-2fa', { on, code })) } catch (e2) {
+      setErr(e2 instanceof ApiError && e2.code === 'mfa_off' ? 'Turn on two-factor sign-in for yourself first.' : mfaMessage(e2)); setCode('')
+    } finally { setBusy(false) }
+  }
+  return (
+    <Modal open onClose={onClose} title={on ? 'Require two-factor for everyone' : 'Stop requiring two-factor'}>
+      <form noValidate onSubmit={submit} className="flex flex-col gap-3">
+        <Notice tone={on ? 'amber' : 'teal'}>{on
+          ? 'Team members without two-factor will be signed out now. At their next sign-in they scan a QR code with an app on their phone. It takes a minute.'
+          : 'People who already use two-factor keep it. New people won’t have to set it up.'}</Notice>
+        <CodeField key={recovery ? 'r' : 'c'} value={code} onChange={setCode} recovery={recovery} label={recovery ? 'Recovery code' : 'Your 6-digit code'} autoFocus />
+        <button type="button" className="self-start text-[13px] font-semibold text-[#0B6E69]" onClick={() => { setRecovery((v) => !v); setCode('') }}>{recovery ? 'Use the code from my app' : 'Use a recovery code'}</button>
+        {err && <div className="text-[13px] text-bad">{err}</div>}
+        <div className="flex justify-end gap-2"><Button onClick={onClose}>Cancel</Button><Button type="submit" variant="primary" busy={busy}>{on ? 'Require it' : 'Stop requiring'}</Button></div>
+      </form>
+    </Modal>
   )
 }
 

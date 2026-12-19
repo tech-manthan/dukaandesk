@@ -18,6 +18,8 @@ export class ApiError extends Error {
 export const isApiError = (e: unknown): e is ApiError => e instanceof ApiError
 export const isFeatureOff = (e: unknown): e is ApiError => e instanceof ApiError && e.status === 403 && e.code === 'feature_off'
 export const isUpgradeNeeded = (e: unknown): e is ApiError => e instanceof ApiError && e.status === 402 && e.code === 'upgrade_needed'
+/** The business now requires two-factor sign-in and this session has none: sign in again to set it up. */
+export const isMfaSetupRequired = (e: unknown): e is ApiError => e instanceof ApiError && e.status === 401 && e.code === 'mfa_setup_required'
 export const errorMessage = (e: unknown): string =>
   e instanceof ApiError ? e.message : e instanceof Error ? e.message : 'Something went wrong'
 
@@ -44,8 +46,15 @@ let fetchImpl: typeof fetch | null = null
 /** Tests can inject a fetch. */
 export function __setFetchForTests(f: typeof fetch | null) { fetchImpl = f }
 
-const unauthorizedListeners = new Set<() => void>()
-export function onUnauthorized(l: () => void) { unauthorizedListeners.add(l); return () => { unauthorizedListeners.delete(l) } }
+const unauthorizedListeners = new Set<(e: ApiError) => void>()
+/** Called when a signed-in call answers 401 (the session ended: expired, password reset, or two-factor now required). */
+export function onUnauthorized(l: (e: ApiError) => void) { unauthorizedListeners.add(l); return () => { unauthorizedListeners.delete(l) } }
+
+/** Tells the app a session ended outside a normal API call (the desktop app's background sync got a 401). */
+export function notifyUnauthorized(code = 'unauthorized') {
+  const err = new ApiError(401, code, 'Please sign in again')
+  unauthorizedListeners.forEach((l) => l(err))
+}
 
 function bearerFor(kind: TokenKind): string | null {
   if (kind === 'none') return null
@@ -128,7 +137,7 @@ async function send(method: string, path: string, o: Opts = {}): Promise<Respons
         err = await readError(res)
       }
     }
-    if (err.status === 401 && (o.token ?? 'business') !== 'none') unauthorizedListeners.forEach((l) => l())
+    if (err.status === 401 && (o.token ?? 'business') !== 'none') unauthorizedListeners.forEach((l) => l(err))
     throw err
   }
   return res

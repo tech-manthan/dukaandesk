@@ -73,6 +73,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
           ? null
           : FloatingActionButton.extended(
               key: const Key('fab-add-lead'),
+              heroTag: 'fab-leads',
               backgroundColor: DD.marigold,
               foregroundColor: DD.ink,
               onPressed: () => _open(const AddLeadScreen()),

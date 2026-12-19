@@ -43,15 +43,31 @@ class DukaanDeskApp extends StatelessWidget {
   }
 }
 
-class _Root extends StatelessWidget {
+class _Root extends StatefulWidget {
   const _Root();
+  @override
+  State<_Root> createState() => _RootState();
+}
+
+class _RootState extends State<_Root> {
+  bool _wasIn = false;
+
   @override
   Widget build(BuildContext context) {
     final app = context.watch<AppState>();
     if (!app.ready) {
       return const Scaffold(backgroundColor: DD.teal, body: Center(child: CircularProgressIndicator(color: Colors.white)));
     }
-    final Widget screen = (!app.signedIn || app.sessionExpired) ? const LoginScreen() : const HomeShell();
+    final signedIn = app.signedIn && !app.sessionExpired;
+    if (_wasIn && !signedIn) {
+      // Signed out (by the server or the person): close every screen opened on top,
+      // so the sign-in screen is all that shows.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) Navigator.of(context).popUntil((r) => r.isFirst);
+      });
+    }
+    _wasIn = signedIn;
+    final Widget screen = signedIn ? const HomeShell() : const LoginScreen();
     if (!app.storageReset) return screen;
     return Column(children: [
       Material(

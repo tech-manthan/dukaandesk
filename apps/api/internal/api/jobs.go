@@ -49,6 +49,8 @@ func (s *Server) RunJobs(ctx context.Context, now time.Time) JobReport {
 		rep.TrialsEnded = int(tag.RowsAffected())
 	}
 	s.DB.Exec(ctx, `delete from webhook_replays where received_at < now() - interval '1 day'`)
+	s.DB.Exec(ctx, `delete from password_resets where created_at < now() - interval '7 days'`)
+	s.DB.Exec(ctx, `update mfa_resets set status='failed', code_hash=null where status='pending' and code_expires_at < now()`)
 	rows, err := s.DB.Query(ctx, `select id from tenants where status<>'suspended'`)
 	if err != nil {
 		s.Log.Error("jobs: tenants", "err", err)

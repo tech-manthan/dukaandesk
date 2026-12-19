@@ -33,6 +33,20 @@ pub struct SyncReport {
     /// kept for the status event).
     #[serde(skip)]
     pub reached_server: bool,
+    /// The server answered 401: the session is over (password reset, signed out everywhere,
+    /// or the business now requires two-factor sign-in). Queued changes are kept; the web app
+    /// shows the sign-in screen. Extra field on top of the bridge contract.
+    pub session_ended: bool,
+    /// With `session_ended`: the API's error code, e.g. "mfa_setup_required" or "unauthorized".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_reason: Option<String>,
+}
+
+/// The API's `error` code from an error body, if it is a short plain code.
+fn error_code(body: &[u8]) -> Option<String> {
+    let v: Value = serde_json::from_slice(body).ok()?;
+    let c = v.get("error")?.as_str()?;
+    (c.len() <= 40 && c.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')).then(|| c.to_string())
 }
 
 pub fn http_client() -> reqwest::Client {
@@ -81,7 +95,15 @@ fn http_error(status: reqwest::StatusCode, body: &[u8]) -> String {
         .and_then(|v| v.get("message").and_then(Value::as_str).map(str::to_string))
         .unwrap_or_else(|| status.canonical_reason().unwrap_or("error").to_string());
     if status == reqwest::StatusCode::UNAUTHORIZED {
-        return "Your session has ended. Please sign in again.".into();
+        let code = parsed
+            .as_ref()
+            .and_then(|v| v.get("error"))
+            .and_then(Value::as_str);
+        if code == Some("mfa_setup_required") {
+            return "Your business now asks everyone to use two-factor sign-in. Please sign in again to set it up. Your offline changes are kept.".into();
+        }
+        return "Your session has ended. Please sign in again. Your offline changes are kept."
+            .into();
     }
     format!(
         "HTTP {}: {}",
@@ -95,8 +117,10 @@ enum PushOutcome {
     Answered { accepted: usize },
     /// Couldn't reach the server; stop and don't pull.
     Unreachable(String),
-    /// Server answered with an error that affects every op (401, 403, 5xx); stop pushing.
+    /// Server answered with an error that affects every op (403, 5xx); stop pushing.
     Rejected(String),
+    /// Server answered 401: the session is over. Every op stays queued as it was.
+    SessionEnded(String, String),
 }
 
 async fn push_batch(
@@ -145,6 +169,10 @@ async fn push_batch(
             } else {
                 s.op_failed(&o.op.op_id, &msg)?;
             }
+        }
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            let code = error_code(&body).unwrap_or_else(|| "unauthorized".into());
+            return Ok(PushOutcome::SessionEnded(msg, code));
         }
         return Ok(PushOutcome::Rejected(msg));
     }
@@ -199,12 +227,15 @@ async fn push_batch(
     Ok(PushOutcome::Answered { accepted })
 }
 
+/// Why a pull failed: the message, and the API's code when the server said the session is over.
+struct PullFailed(String, Option<String>);
+
 async fn pull(
     store: &Mutex<Store>,
     http: &reqwest::Client,
     base: &Url,
     token: &str,
-) -> Result<std::result::Result<usize, String>> {
+) -> Result<std::result::Result<usize, PullFailed>> {
     let mut url = endpoint(base, "/api/sync/pull")?;
     let since = lock(store).meta_get(META_LAST_SYNC)?;
     if let Some(since) = since {
@@ -212,18 +243,23 @@ async fn pull(
     }
     let resp = match http.get(url).bearer_auth(token).send().await {
         Ok(r) => r,
-        Err(e) => return Ok(Err(Error::from(e).to_string())),
+        Err(e) => return Ok(Err(PullFailed(Error::from(e).to_string(), None))),
     };
     let status = resp.status();
     let body = match read_body(resp).await {
         Ok(b) => b,
-        Err(e) => return Ok(Err(e.to_string())),
+        Err(e) => return Ok(Err(PullFailed(e.to_string(), None))),
     };
     if !status.is_success() {
-        return Ok(Err(http_error(status, &body)));
+        let ended = (status == reqwest::StatusCode::UNAUTHORIZED)
+            .then(|| error_code(&body).unwrap_or_else(|| "unauthorized".into()));
+        return Ok(Err(PullFailed(http_error(status, &body), ended)));
     }
     let Ok(Value::Object(payload)) = serde_json::from_slice::<Value>(&body) else {
-        return Ok(Err("server sent an unreadable pull response".into()));
+        return Ok(Err(PullFailed(
+            "server sent an unreadable pull response".into(),
+            None,
+        )));
     };
     let server_time = payload
         .get("server_time")
@@ -231,7 +267,10 @@ async fn pull(
         .filter(|t| chrono::DateTime::parse_from_rfc3339(t).is_ok())
         .map(str::to_string);
     let Some(server_time) = server_time else {
-        return Ok(Err("server sent no valid server_time".into()));
+        return Ok(Err(PullFailed(
+            "server sent no valid server_time".into(),
+            None,
+        )));
     };
     let mut s = lock(store);
     let mut n = 0;
@@ -286,6 +325,13 @@ pub async fn sync(
                 report.errors.push(msg);
                 return Ok(report);
             }
+            PushOutcome::SessionEnded(msg, code) => {
+                report.reached_server = true;
+                report.session_ended = true;
+                report.end_reason = Some(code);
+                report.errors.push(msg);
+                return Ok(report);
+            }
             PushOutcome::Unreachable(msg) => {
                 report.errors.push(format!("Can't reach the server: {msg}"));
                 return Ok(report);
@@ -298,7 +344,16 @@ pub async fn sync(
             report.reached_server = true;
             report.pulled = n;
         }
-        Err(msg) => report.errors.push(format!("Pull failed: {msg}")),
+        Err(PullFailed(msg, ended)) => {
+            if let Some(code) = ended {
+                report.reached_server = true;
+                report.session_ended = true;
+                report.end_reason = Some(code);
+                report.errors.push(msg);
+            } else {
+                report.errors.push(format!("Pull failed: {msg}"));
+            }
+        }
     }
     let stuck = lock(store).stuck_count()?;
     if stuck > 0 {
@@ -346,6 +401,8 @@ pub(crate) mod mock {
         pub server_time: String,
         pub next_id: u64,
         pub token: String,
+        /// Answer every call with 401 and this body (the session was ended by the server).
+        pub ended: Option<Value>,
     }
 
     pub struct MockServer {
@@ -427,6 +484,9 @@ pub(crate) mod mock {
             .push((method.into(), target.into(), auth.clone()));
         if method == "GET" && target == "/api/health" {
             return (200, json!({"ok": true}));
+        }
+        if let Some(body) = s.ended.clone() {
+            return (401, body);
         }
         if auth.as_deref() != Some(&format!("Bearer {}", s.token)) {
             return (
@@ -772,6 +832,71 @@ mod tests {
         assert!(o.last_error.is_some());
         assert!(!probe(&http, &dead).await);
         assert!(probe(&http, &base).await);
+    }
+
+    #[tokio::test]
+    async fn session_ended_by_the_server_keeps_queued_changes() {
+        let (server, store, http, base) = setup();
+        // A business that now requires two-factor: every call answers 401 mfa_setup_required.
+        server.state.lock().unwrap().ended = Some(
+            json!({"error": "mfa_setup_required", "message": "Your business asks everyone to set up two-factor sign-in"}),
+        );
+        {
+            let mut s = store.lock().unwrap();
+            s.queue_op(op(
+                "q1",
+                "contacts",
+                "create",
+                Some("c1"),
+                json!({"name": "Asha"}),
+            ))
+            .unwrap();
+            s.queue_op(op("q2", "tasks", "create", None, json!({"title": "Call"})))
+                .unwrap();
+        }
+        let r = sync(&store, &http, &base, TOKEN).await.unwrap();
+        assert!(r.session_ended);
+        assert_eq!(r.pushed, 0);
+        assert!(r.errors[0].contains("two-factor"), "{:?}", r.errors);
+        assert!(r.errors[0].contains("offline changes are kept"));
+        let all = store.lock().unwrap().outbox_all().unwrap();
+        assert_eq!(all.len(), 2, "nothing dropped");
+        assert!(
+            all.iter().all(|o| o.attempts == 0),
+            "a 401 uses up no retries"
+        );
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(v["session_ended"], json!(true), "the web app is told");
+        assert_eq!(v["end_reason"], json!("mfa_setup_required"), "and why");
+
+        // Nothing queued: the 401 on the pull ends the session too (password reset signs everyone out).
+        let (server2, store2, http2, base2) = setup();
+        server2.state.lock().unwrap().ended =
+            Some(json!({"error": "unauthorized", "message": "Please sign in again"}));
+        let r = sync(&store2, &http2, &base2, TOKEN).await.unwrap();
+        assert!(r.session_ended);
+        assert!(
+            r.errors[0].starts_with("Your session has ended"),
+            "{:?}",
+            r.errors
+        );
+        assert!(store2
+            .lock()
+            .unwrap()
+            .meta_get(META_LAST_SYNC)
+            .unwrap()
+            .is_none());
+
+        // After signing in again (same person), the same queue goes through.
+        server.state.lock().unwrap().ended = None;
+        let r = sync(&store, &http, &base, TOKEN).await.unwrap();
+        assert!(!r.session_ended);
+        assert!(serde_json::to_value(&r)
+            .unwrap()
+            .get("end_reason")
+            .is_none());
+        assert_eq!(r.pushed, 2);
+        assert_eq!(store.lock().unwrap().pending_count().unwrap(), 0);
     }
 
     #[tokio::test]

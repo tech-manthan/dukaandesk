@@ -55,6 +55,7 @@ Demo sign-ins (from `seed`):
 | `CORS_ORIGINS` | web origin, desktop, localhost:3000 | comma-separated allow-list |
 | `TRUST_PROXY` | off | set `1` only behind your own reverse proxy |
 | `REDIS_URL` | none | share rate limits across API copies (e.g. `redis://localhost:6379/0`); without it each copy counts on its own |
+| `MFA_RESET_DELAY_HOURS` | 24 | how long a support reset of two-factor waits so the person can cancel it (at least 1 in production) |
 | `APP_ENV` | development | `production` turns off the test checkout page and refuses development secrets and mock providers (`ALLOW_MOCK_PROVIDERS=1` for a staging copy) |
 | `JOBS` | on | `off` stops the reminders/backup scheduler |
 | `BACKUP_DIR`, `FILES_DIR`, `DATA_REGION` | `./data/...` | backups and uploads |

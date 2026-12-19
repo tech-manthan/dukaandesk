@@ -2,8 +2,8 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { createMemoryHistory, createRouter, RouterProvider } from '@tanstack/react-router'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { createHmac } from 'node:crypto'
-import { execSync } from 'node:child_process'
+import { createHash, createHmac, randomBytes } from 'node:crypto'
+import { execSync, spawnSync } from 'node:child_process'
 import { routeTree } from '~/routeTree.spa.gen'
 import { NotFound } from '~/routes/__root'
 import { auth } from '~/lib/auth'
@@ -75,8 +75,8 @@ async function call<T>(method: string, path: string, j: Jar, body?: unknown): Pr
   const csrf = j.get('dd_csrf')?.value
   if (method !== 'GET' && csrf) headers['X-CSRF-Token'] = csrf
   let r = await realFetch(`${API_BASE}/api${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined })
-  // Sign-ins are limited to 10 a minute per address: when an earlier run used them up, wait for the window.
-  for (let i = 0; r.status === 429 && path.startsWith('/auth/') && i < 14; i++) {
+  // Sign-ins and two-factor steps are limited to 10 a minute per address: when they are used up, wait for the window.
+  for (let i = 0; r.status === 429 && i < 14; i++) {
     const j2 = await r.clone().json().catch(() => ({}))
     if (j2.error !== 'too_many') break
     await new Promise((res) => setTimeout(res, 5000))
@@ -143,7 +143,8 @@ async function adminLogin(retried = false): Promise<Jar> {
   return j
 }
 
-const jars: Record<'owner' | 'sales' | 'admin', Jar> = { owner: new Map(), sales: new Map(), admin: new Map() }
+// owner, sales, admin: the demo logins. b*: a fresh business made by the account-recovery tests.
+const jars: Record<'owner' | 'sales' | 'admin' | 'bOwner' | 'bStaff' | 'bReset', Jar> = { owner: new Map(), sales: new Map(), admin: new Map(), bOwner: new Map(), bStaff: new Map(), bReset: new Map() }
 const ids: Record<string, string> = {}
 beforeAll(async () => {
   jars.owner = await cookieLogin('owner@gupta.demo', 'demo12345')
@@ -162,7 +163,9 @@ beforeAll(async () => {
   }
   ids.portal = c.portal_token!
   ids.ticket = (await call<{ items: Array<{ id: string }> }>('GET', '/tickets', owner)).items[0]!.id
-  ids.tenant = (await call<Array<{ id: string }>>('GET', '/admin/tenants', jars.admin))[0]!.id
+  // Gupta Electronics by its slug: other runs (and the account-recovery tests) add businesses to this database.
+  const tenants = await call<Array<{ id: string; slug: string }>>('GET', '/admin/tenants', jars.admin)
+  ids.tenant = (tenants.find((t) => t.slug === 'gupta-electronics') ?? tenants[0]!).id
   ids.form = (await call<{ items: Array<{ public_key: string }> }>('GET', '/web-forms', owner)).items[0]!.public_key
 }, 120_000)
 
@@ -307,7 +310,7 @@ describe('public pages', () => {
 })
 
 describe('super-admin', () => {
-  for (const [path, text] of [['/admin', 'Businesses'], ['/admin/flags', 'Global switches'], ['/admin/plans', 'Plans and billing'], ['/admin/usage', 'Modules switched on'], ['/admin/audit', 'Audit log'], ['/admin/outbox', 'Outbox'], ['/admin/security', 'Two-factor sign-in']] as const)
+  for (const [path, text] of [['/admin', 'Businesses'], ['/admin/flags', 'Global switches'], ['/admin/plans', 'Plans and billing'], ['/admin/usage', 'Modules switched on'], ['/admin/audit', 'Audit log'], ['/admin/outbox', 'Outbox'], ['/admin/security', 'Two-factor sign-in'], ['/admin/mfa-resets', 'How it works']] as const)
     it(`loads ${path}`, async () => { await open(path, 'admin'); await waitText(text); await settled() })
   it('business detail with flag sources', async () => { await open(`/admin/businesses/${ids.tenant}`, 'admin'); await waitText('Why it is on or off'); await waitText('In their plan'); await settled() })
   it('a super-admin opening /dashboard goes to /admin', async () => { const r = await open('/dashboard', 'admin'); await waitText('Global switches'); expect(r.state.location.pathname).toBe('/admin') })
@@ -516,6 +519,223 @@ describe('Settings → Security (owner, real API)', () => {
     jars.owner = cloneJar(jar)
     await settled()
   }, 90_000)
+})
+
+// ---------- account recovery (a fresh business, so the demo logins above are never touched) ----------
+
+/** The local demo database, used only to put a known password-reset token's hash into password_resets
+ *  (the mock email in the outbox hides the real token). Local API only. */
+const DB_URL = process.env.DD_SMOKE_DB_URL ?? 'postgresql://postgres:postgres@localhost:5432/minicrm'
+function sql(query: string): string {
+  if (!/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(API_BASE)) throw new Error('only against the local dev API')
+  const r = spawnSync('psql', [DB_URL, '-Atqc', query], { encoding: 'utf8' })
+  if (r.status !== 0) throw new Error(`psql failed: ${r.stderr}`)
+  return r.stdout.trim()
+}
+const sha256hex = (s: string) => createHash('sha256').update(s).digest('hex')
+/** Puts a reset token we know into password_resets for this email (valid 30 minutes). */
+function plantResetToken(email: string): string {
+  if (!/^[a-z0-9.+-]+@[a-z0-9.-]+$/.test(email)) throw new Error('bad email')
+  const tok = randomBytes(32).toString('hex')
+  sql(`insert into password_resets(user_id, token_hash, ip, expires_at) select id, '${sha256hex(tok)}', '127.0.0.1', now() + interval '30 minutes' from users where email = '${email}'`)
+  return tok
+}
+/** Opens a page as if the address bar had this #fragment (the reset and cancel links keep their token there). */
+async function openWithHash(path: string, hash: string, who: keyof typeof jars | null) {
+  window.history.replaceState(null, '', `${path}${hash}`)
+  return open(path, who)
+}
+const rest = (why: string) => new Promise<void>((r) => { console.info(`waiting a minute for the API's rate limit (${why})`); setTimeout(r, 61_000) })
+const B = { stamp: Date.now().toString(36), tenant: '', ownerId: '', ownerSecret: '', staffEmail: '', resetEmail: '', ownerEmail: '' }
+const PW = 'smoke-pass-1234'
+
+describe('account recovery (fresh business, real API)', () => {
+  beforeAll(async () => {
+    await rest('earlier two-factor tests')
+    B.ownerEmail = `owner-${B.stamp}@recovery.smoke`; B.staffEmail = `staff-${B.stamp}@recovery.smoke`; B.resetEmail = `reset-${B.stamp}@recovery.smoke`
+    const j: Jar = new Map()
+    const su = await call<{ user: { id: string }; tenant_id: string }>('POST', '/auth/signup', j, { business: `Smoke Recovery ${B.stamp}`, name: 'Meena Shah', email: B.ownerEmail, phone: '9826000001', password: PW, industry: 'retail', state_code: '23', session: 'cookie' })
+    B.tenant = su.tenant_id; B.ownerId = su.user.id
+    jars.bOwner = j
+    await call('POST', '/staff', j, { name: 'Sunil Verma', email: B.staffEmail, password: PW, role: 'sales' })
+    await call('POST', '/staff', j, { name: 'Ritu Jain', email: B.resetEmail, password: PW, role: 'sales' })
+    jars.bStaff = await cookieLogin(B.staffEmail, PW)
+    jars.bReset = await cookieLogin(B.resetEmail, PW)
+  }, 150_000)
+
+  it('signed-out pages: forgot password, a reset page with no link, a cancel page with no link', async () => {
+    const r = await open('/login', null); await waitText('Remember me')
+    click(await waitFor(() => [...document.querySelectorAll('a')].find((a) => a.textContent === 'Forgot password?'), 'Forgot password? link'))
+    await waitText('Forgot your password?')
+    expect(r.state.location.pathname).toBe('/forgot-password')
+    type(document.querySelector('input[type=email]'), 'nobody-here@recovery.smoke')
+    click(await findButton('Send me a link'))
+    await waitText('If this email has a DukaanDesk account') // same words for unknown emails
+    await settled([/auth\/csrf -> 401/])
+    act(() => root?.unmount()); host?.remove()
+    await openWithHash('/reset-password', '', null); await waitText('This link has run out')
+    act(() => root?.unmount()); host?.remove()
+    await openWithHash('/cancel-reset', '', null); await waitText('This link is not complete')
+  })
+
+  it('forgot → email link → new password → signed out everywhere → sign in with it', async () => {
+    await open('/forgot-password', null); await waitText('Forgot your password?')
+    type(document.querySelector('input[type=email]'), B.resetEmail)
+    click(await findButton('Send me a link'))
+    await waitText('If this email has a DukaanDesk account')
+    // The API writes its own link in the background; wait for it, then add one whose token we know.
+    await waitFor(() => Number(sql(`select count(*) from password_resets p join users u on u.id = p.user_id where u.email = '${B.resetEmail}'`)) > 0, 'reset email sent')
+    const tok = plantResetToken(B.resetEmail)
+    act(() => root?.unmount()); host?.remove()
+
+    const r = await openWithHash('/reset-password', `#token=${tok}`, null)
+    await findButton('Save new password')
+    expect(window.location.hash).toBe('') // the token left the address bar
+    expect(sent.some((x) => x.path.includes(tok))).toBe(false) // and never went in an address
+    type(document.querySelector('input[aria-label="New password"]'), 'brand-new-pass-77')
+    type(document.querySelector('input[aria-label="Confirm new password"]'), 'brand-new-pass-78')
+    click(await findButton('Save new password'))
+    await waitText('The two passwords don’t match')
+    type(document.querySelector('input[aria-label="Confirm new password"]'), 'brand-new-pass-77')
+    click(await findButton('Save new password'))
+    await waitFor(() => r.state.location.pathname === '/login', 'sent to sign in')
+    await waitText('Your new password is saved and every device was signed out. Sign in with your new password.')
+    await expect(call('GET', '/me', jars.bReset)).rejects.toThrow(/401/) // the old session ended
+    signInForm(B.resetEmail, 'brand-new-pass-77')
+    await waitFor(() => r.state.location.pathname === '/dashboard', 'on the dashboard')
+    await waitText(`Smoke Recovery ${B.stamp}`)
+    act(() => root?.unmount()); host?.remove()
+
+    // The same link works once.
+    await openWithHash('/reset-password', `#token=${tok}`, null)
+    await waitText('This link has run out or was already used')
+    expect(document.querySelector('a[href$="/forgot-password"]')).toBeTruthy()
+  }, 60_000)
+
+  it('owner requires two-factor for everyone; a team member is sent to set it up; the owner resets it after a lost phone', async () => {
+    // The owner turns on their own two-factor first (the switch is off until then).
+    await open('/settings?tab=security', 'bOwner'); await waitText('Require two-factor for everyone')
+    await waitText('Turn on two-factor sign-in for yourself first')
+    const sw = () => document.querySelector<HTMLButtonElement>('button[role=switch][aria-label="Require two-factor for everyone"]')
+    expect(sw()?.disabled).toBe(true)
+    await waitText('3 people don’t have it yet')
+    act(() => root?.unmount()); host?.remove()
+    const s = await call<{ secret: string }>('POST', '/auth/2fa/setup', jars.bOwner, {})
+    B.ownerSecret = s.secret
+    await call('POST', '/auth/2fa/enable', jars.bOwner, { code: await nextCode(s.secret) })
+
+    await open('/settings?tab=security', 'bOwner'); await waitText('Require two-factor for everyone')
+    await waitText('2 people don’t have it yet: Sunil Verma, Ritu Jain.')
+    await waitFor(() => sw() && !sw()!.disabled, 'switch enabled')
+    click(sw())
+    type(await waitFor(() => document.querySelector('[role=dialog] input[aria-label="Authenticator code"]'), 'code field'), await nextCode(B.ownerSecret))
+    click(document.querySelector('[role=dialog] form button[type=submit]'))
+    await waitText('Two-factor is now required. 2 people will set it up at next sign-in.')
+    await waitFor(() => sw()?.getAttribute('aria-checked') === 'true', 'switch on')
+    act(() => root?.unmount()); host?.remove()
+    await open('/settings?tab=security', 'bOwner'); await waitText('Your business asks everyone to use two-factor sign-in, so it can’t be turned off here.')
+    expect(button('Turn off')).toBeUndefined()
+    act(() => root?.unmount()); host?.remove()
+
+    // Sunil's open session now gets 401 mfa_setup_required: back to sign-in with a clear note, then setup.
+    const r = await open('/dashboard', 'bStaff')
+    await waitText('Your business now asks everyone to use two-factor sign-in')
+    expect(r.state.location.pathname).toBe('/login')
+    expect(failed.some((f) => /\/api\/me -> 401/.test(f))).toBe(true)
+    failed = []
+    signInForm(B.staffEmail, PW)
+    await waitText('Set up two-factor sign-in')
+    const secretEl = await waitFor(() => document.querySelector('[data-testid=mfa-secret]'), 'secret shown')
+    expect(document.querySelector<HTMLImageElement>('img[data-testid=mfa-qr]')?.src).toMatch(/^data:image\/svg\+xml/)
+    const staffSecret = secretEl.textContent!.replace(/\s+/g, '')
+    type(document.querySelector('input[aria-label="Authenticator code"]'), await nextCode(staffSecret))
+    click(document.querySelector('form button[type=submit]'))
+    await waitText('Save these recovery codes')
+    expect(document.querySelectorAll('[data-testid=recovery-codes] li').length).toBe(10)
+    click([...document.querySelectorAll<HTMLInputElement>('input[type=checkbox]')].at(-1))
+    click(await findButton('I’ve saved them, continue'))
+    await waitFor(() => r.state.location.pathname === '/dashboard', 'on the dashboard')
+    jars.bStaff = cloneJar(jar)
+    expect((await call<{ mfa_enabled: boolean }>('GET', '/me', jars.bStaff)).mfa_enabled).toBe(true)
+    act(() => root?.unmount()); host?.remove()
+
+    // Sunil lost his phone: the owner resets it from Staff (own password + own code).
+    await open('/staff', 'bOwner'); await waitText('Staff and roles')
+    const row = await waitFor(() => [...document.querySelectorAll('tr')].find((tr) => tr.textContent?.includes(B.staffEmail) && [...tr.querySelectorAll('button')].some((b) => b.textContent === 'Reset two-factor')), 'Reset two-factor on Sunil')
+    expect([...document.querySelectorAll('tr')].filter((tr) => tr.textContent?.includes(B.ownerEmail)).every((tr) => ![...tr.querySelectorAll('button')].some((b) => b.textContent === 'Reset two-factor'))).toBe(true)
+    click([...row.querySelectorAll('button')].find((b) => b.textContent === 'Reset two-factor'))
+    await waitText('will be signed out on every device right away')
+    type(document.querySelector('[role=dialog] input[type=password]'), PW)
+    type(document.querySelector('[role=dialog] input[aria-label="Authenticator code"]'), await nextCode(B.ownerSecret))
+    click(document.querySelector('[role=dialog] form button[type=submit]'))
+    await waitText('Two-factor reset for Sunil Verma')
+    await expect(call('GET', '/me', jars.bStaff)).rejects.toThrow(/401/)
+    const staff = await call<Array<{ email: string; mfa_enabled: boolean }>>('GET', '/staff', jars.bOwner)
+    expect(staff.find((x) => x.email === B.staffEmail)?.mfa_enabled).toBe(false)
+    await settled()
+  }, 180_000)
+
+  it('super-admin "lost phone" reset: start for real, a wrong code, cancel; then the wait and finish steps (mocked times)', async () => {
+    await rest('the steps above use two-factor codes')
+    const rt = await open(`/admin/businesses/${B.tenant}`, 'admin'); await waitText('Why it is on or off')
+    click(await findButton('Lost phone: reset two-factor'))
+    await waitText('You never see it')
+    type(document.querySelector('[role=dialog] textarea'), 'Meena called from the phone number on file; confirmed GSTIN and last invoice (smoke test)')
+    type(document.querySelector('[role=dialog] input[aria-label="Authenticator code"]'), await nextCode(admin.secret))
+    click(await findButton('Send the code'))
+    await waitFor(() => rt.state.location.pathname === '/admin/mfa-resets', 'on the resets page')
+    await waitText('Support never sees this code')
+    await waitText('a text message to the phone number on file')
+    const id = (rt.state.location.search as { id?: string }).id!
+    expect(id).toMatch(/^[0-9a-f-]{36}$/)
+    type(document.querySelector('input[aria-label="Authenticator code"]'), '000000') // the API never shows us the real one
+    click(await findButton('Check the code'))
+    await waitText(/code isn.t right\. 4 tries left/)
+    await waitFor(() => !button('Cancel reset')?.disabled, 'buttons ready again')
+    failed = []
+    const ok = globalThis.confirm; globalThis.confirm = () => true
+    try { click(await findButton('Cancel reset')); await waitText('Reset cancelled') } finally { globalThis.confirm = ok }
+    await waitText('Cancelled')
+    act(() => root?.unmount()); host?.remove()
+
+    // The later steps, with the API's answers mocked (a real wait is 24 hours).
+    const base = { id: '0b8c4a52-7f6e-4f2b-9a41-5d1e2c3b4a5f', reason: 'Owner called from the number on file', sent_to: 'sms', code_attempts: 1, created_at: new Date().toISOString(), user_id: B.ownerId, user_name: 'Meena Shah', user_email: B.ownerEmail, tenant_id: B.tenant, tenant_name: 'Smoke', requested_by: 'admin@dukaandesk.local' }
+    let row: Record<string, unknown> = { ...base, status: 'pending', code_expires_at: new Date(Date.now() + 20 * 60_000).toISOString() }
+    const bodies: string[] = []
+    mocks = [
+      { method: 'GET', path: /^\/api\/admin\/mfa-resets$/, reply: () => [200, [row]] },
+      { method: 'POST', path: /^\/api\/admin\/mfa-resets\/[^/]+\/verify$/, reply: (i) => { bodies.push(String(i.body)); row = { ...row, status: 'waiting', effective_at: new Date(Date.now() + 23 * 3600_000).toISOString() }; return [200, { status: 'waiting', effective_at: row.effective_at }] } },
+      { method: 'POST', path: /^\/api\/admin\/mfa-resets\/[^/]+\/complete$/, reply: (i) => { bodies.push(String(i.body)); row = { ...row, status: 'done', completed_at: new Date().toISOString(), completed_by: 'admin@dukaandesk.local' }; return [200, { status: 'done' }] } },
+    ]
+    await open(`/admin/mfa-resets?id=${base.id}`, 'admin')
+    await waitText('Ask Meena Shah to read it to you')
+    type(document.querySelector('input[aria-label="Authenticator code"]'), '482913')
+    click(await findButton('Check the code'))
+    await waitText('Waiting until')
+    await waitText(/2[23] hours/)
+    expect(button('Finish the reset')?.disabled).toBe(true)
+    act(() => root?.unmount()); host?.remove()
+    row = { ...row, effective_at: new Date(Date.now() - 60_000).toISOString() }
+    await open(`/admin/mfa-resets?id=${base.id}`, 'admin')
+    await waitText('The wait is over and nobody cancelled')
+    type(document.querySelector('input[aria-label="Authenticator code"]'), '135790')
+    click(await findButton('Finish the reset'))
+    await waitText('sets up two-factor again at their next sign-in')
+    expect(bodies.map((b) => JSON.parse(b))).toEqual([{ code: '482913' }, { code: '135790' }])
+  }, 180_000)
+
+  it('cancel page: the API answer for a link with no open reset, and a cancelled one (mocked)', async () => {
+    const tok = randomBytes(32).toString('hex')
+    await openWithHash('/cancel-reset', `#token=${tok}`, null)
+    click(await findButton('Cancel the reset'))
+    await waitText('There is no open reset for this link') // the real API: {cancelled:false}
+    expect(window.location.hash).toBe('')
+    act(() => root?.unmount()); host?.remove()
+    mocks = [{ method: 'POST', path: /^\/api\/public\/mfa-reset\/cancel$/, reply: (i) => { expect(JSON.parse(String(i.body))).toEqual({ token: tok }); return [200, { cancelled: true }] } }]
+    await openWithHash('/cancel-reset', `#token=${tok}`, null)
+    click(await findButton('Cancel the reset'))
+    await waitText('The reset is cancelled and your two-factor sign-in stays on')
+  })
 })
 
 describe('no React errors', () => {

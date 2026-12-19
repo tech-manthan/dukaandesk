@@ -2,6 +2,7 @@ import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { Button, Card, Chip, ErrorBox, Field, Input, Loading, Modal, Notice, PageHeader, Segmented, Select, StatusChip, Textarea, toast, toastError } from '~/components/ui'
+import { StartResetModal, type ResetTarget } from '~/components/MfaReset'
 import { adminApi, p } from '~/lib/api'
 import { auth } from '~/lib/auth'
 import { fmtDate, fmtDateTime, inr, titleCase } from '~/lib/format'
@@ -11,7 +12,7 @@ export const Route = createFileRoute('/admin/businesses/$id')({ component: Busin
 interface FlagDetail { key: string; no: number; name: string; on: boolean; source: 'plan' | 'override_on' | 'override_off' | 'platform' | 'off'; depends_on: string[]; global_enabled: boolean; rollout_percent: number; in_rollout: boolean }
 interface Detail {
   tenant: { id: string; name: string; slug: string; plan_code: string; industry: string; gstin: string | null; state_code: string; address: string | null; phone: string | null; email: string | null; status: string; trial_ends_at: string | null; created_at: string }
-  flags: FlagDetail[]; users: Array<{ id: string; name: string; role: string; email: string; phone: string | null; active: boolean; created_at: string }>
+  flags: FlagDetail[]; users: Array<{ id: string; name: string; role: string; email: string; phone: string | null; active: boolean; created_at: string; mfa_enabled?: boolean }>
   subscriptions: Array<{ id: string; period_start?: string; period_end?: string; amount_paise: number; status: string; created_at: string }>
 }
 
@@ -34,6 +35,7 @@ function Business() {
   const d = useQuery({ queryKey: ['admin', 'tenant', id], queryFn: () => adminApi.get<Detail>(p`/tenants/${id}`) })
   const plans = useQuery({ queryKey: ['admin', 'plans'], queryFn: () => adminApi.get<Array<{ code: string; name: string }>>('/plans') })
   const [imp, setImp] = useState(false)
+  const [resetFor, setResetFor] = useState<ResetTarget | null>(null)
   const [pending, setPending] = useState<Record<string, Choice>>({})
   const setFlag = useMutation({
     mutationFn: async () => {
@@ -94,7 +96,15 @@ function Business() {
             <div className="text-[14px]">{t.phone ?? '—'}<br />{t.email ?? '—'}<br /><span className="text-muted">{t.address}</span><br />GSTIN {t.gstin ?? '—'}</div>
           </Card>
           <Card title="Team" pad={false}>
-            <table className="t"><tbody>{d.data.users.map((u) => <tr key={u.id}><td>{u.name}<div className="text-[12px] text-muted">{u.email}</div></td><td className="capitalize">{u.role}</td><td>{u.active ? '' : <Chip small>inactive</Chip>}</td></tr>)}</tbody></table>
+            <table className="t"><tbody>{d.data.users.map((u) => (
+              <tr key={u.id}>
+                <td>{u.name}<div className="text-[12px] text-muted">{u.email}</div>
+                  {u.mfa_enabled && u.active && <button type="button" className="mt-1 text-[12px] font-semibold text-[#0B6E69]" onClick={() => setResetFor(u)}>Lost phone: reset two-factor</button>}</td>
+                <td className="capitalize">{u.role}{u.mfa_enabled && <Chip small tone="teal" className="ml-1"><span title="Two-factor sign-in is on">2FA</span></Chip>}</td>
+                <td>{u.active ? '' : <Chip small>inactive</Chip>}</td>
+              </tr>
+            ))}</tbody></table>
+            <p className="m-0 px-4 py-3 text-[12px] text-muted">Team members who lost their phone can ask their owner to reset it in Staff. Use “Lost phone” here only for owners, or when nobody in the business can do it.</p>
           </Card>
           <Card title="Bills" pad={false}>
             {!d.data.subscriptions.length ? <div className="p-4 text-[14px] text-muted">No bills yet</div> : (
@@ -104,6 +114,7 @@ function Business() {
         </div>
       </div>
       {imp && <ImpersonateModal tenant={t} onClose={() => setImp(false)} />}
+      {resetFor && <StartResetModal user={resetFor} tenantName={t.name} onClose={() => setResetFor(null)} />}
     </>
   )
 }

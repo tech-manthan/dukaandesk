@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -36,6 +37,7 @@ type Config struct {
 	BackupDir     string
 	DataRegion    string
 	CORSOrigins   []string
+	MFAResetDelay time.Duration // how long a support reset of two-factor waits so the person can cancel (default 24h)
 }
 
 type Server struct {
@@ -46,7 +48,22 @@ type Server struct {
 	Log      *slog.Logger
 	registry []RouteInfo
 	Limiter  RateLimiter // shared rate limits (Redis) or per instance (memory)
+	bg       sync.WaitGroup
 }
+
+// Background runs work after the response has gone, so answers take the same time
+// whether or not an account exists. WaitBackground lets tests and shutdown wait for it.
+func (s *Server) Background(f func(ctx context.Context)) {
+	s.bg.Add(1)
+	go func() {
+		defer s.bg.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		f(ctx)
+	}()
+}
+
+func (s *Server) WaitBackground() { s.bg.Wait() }
 
 func New(db *pgxpool.Pool, cfg Config, ad *adapters.Set) *Server {
 	if cfg.PublicBaseURL == "" {
@@ -60,6 +77,9 @@ func New(db *pgxpool.Pool, cfg Config, ad *adapters.Set) *Server {
 		m.Write([]byte("dukaandesk-webhooks"))
 		cfg.WebhookSecret = m.Sum(nil)
 	}
+	if cfg.MFAResetDelay == 0 {
+		cfg.MFAResetDelay = 24 * time.Hour
+	}
 	if cfg.DataRegion == "" {
 		cfg.DataRegion = "ap-south-1 (Mumbai, India)"
 	}
@@ -70,19 +90,20 @@ func New(db *pgxpool.Pool, cfg Config, ad *adapters.Set) *Server {
 // ---- request context ----
 
 type Tenant struct {
-	ID        string          `json:"id"`
-	Name      string          `json:"name"`
-	Slug      string          `json:"slug"`
-	PlanCode  string          `json:"plan_code"`
-	Industry  *string         `json:"industry"`
-	GSTIN     *string         `json:"gstin"`
-	StateCode string          `json:"state_code"`
-	Address   *string         `json:"address"`
-	Phone     *string         `json:"phone"`
-	Email     *string         `json:"email"`
-	Branding  json.RawMessage `json:"branding"`
-	Settings  json.RawMessage `json:"settings"`
-	Status    string          `json:"status"`
+	ID         string          `json:"id"`
+	Name       string          `json:"name"`
+	Slug       string          `json:"slug"`
+	PlanCode   string          `json:"plan_code"`
+	Industry   *string         `json:"industry"`
+	GSTIN      *string         `json:"gstin"`
+	StateCode  string          `json:"state_code"`
+	Address    *string         `json:"address"`
+	Phone      *string         `json:"phone"`
+	Email      *string         `json:"email"`
+	Branding   json.RawMessage `json:"branding"`
+	Settings   json.RawMessage `json:"settings"`
+	Status     string          `json:"status"`
+	RequireMFA bool            `json:"require_mfa"`
 }
 
 type User struct {
@@ -419,6 +440,9 @@ func (s *Server) loadCtx(ctx context.Context, claims *auth.Claims) (*Ctx, error)
 		if t.Status == "suspended" && claims.ImpersonatedBy == "" {
 			return nil, Err(402, "suspended", "This business account is suspended. Contact support.")
 		}
+		if t.RequireMFA && !mfa && claims.ImpersonatedBy == "" {
+			return nil, Err(401, "mfa_setup_required", "Your business asks everyone to set up two-factor sign-in")
+		}
 		c.Tenant, c.Flags = t, fl
 	}
 	return c, nil
@@ -636,4 +660,5 @@ func (s *Server) mountAll(rt *router) {
 	s.mountPublic(rt)
 	s.mountAdmin(rt)
 	s.mountMFA(rt)
+	s.mountRecovery(rt)
 }

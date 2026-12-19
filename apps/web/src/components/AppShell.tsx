@@ -280,7 +280,10 @@ function DesktopStrip() {
       if (!tok) throw new Error('Sign in again to sync')
       return desktop.syncNow(API_BASE, tok)
     },
-    onSuccess: (r) => { toast(`Synced: ${r.pushed} sent, ${r.pulled} received${r.errors.length ? `, ${r.errors.length} failed` : ''}`, r.errors.length ? 'bad' : 'ok'); qc.invalidateQueries() },
+    onSuccess: (r) => {
+      // The server ended the session: the app is on its way to the sign-in screen (queued changes are kept).
+      if (r.session_ended) return
+      toast(`Synced: ${r.pushed} sent, ${r.pulled} received${r.errors.length ? `, ${r.errors.length} failed` : ''}`, r.errors.length ? 'bad' : 'ok'); qc.invalidateQueries() },
     onError: toastError,
   })
   return (

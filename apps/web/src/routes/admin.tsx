@@ -4,7 +4,7 @@ import { useEffect } from 'react'
 import { AdminShell } from '~/components/AdminShell'
 import { Loading } from '~/components/ui'
 import { onUnauthorized } from '~/lib/api'
-import { signOut, useAdminMe, useAuth } from '~/lib/session'
+import { endedSearch, signOut, useAdminMe, useAuth } from '~/lib/session'
 
 // Super-admin area. The role check here only picks what to show; every /api/admin call is
 // checked by the API with the admin's own session (never the support session).
@@ -19,7 +19,7 @@ function AdminLayout() {
   const nav = useNavigate()
   const qc = useQueryClient()
   const me = useAdminMe(a.ready && a.signedIn && a.isSuperAdmin)
-  useEffect(() => onUnauthorized(async () => { await signOut(qc); nav({ to: '/login', search: { expired: 1 } }) }), [nav, qc])
+  useEffect(() => onUnauthorized(async (e) => { await signOut(qc, { ended: true }); nav({ to: '/login', search: endedSearch(e) }) }), [nav, qc])
   // The API answers a stale super-admin session with 403 on admin routes, so that also means "sign in again".
   useEffect(() => {
     if (me.error && (me.error.status === 401 || me.error.status === 403)) signOut(qc).then(() => nav({ to: '/login', search: { expired: 1 } }))

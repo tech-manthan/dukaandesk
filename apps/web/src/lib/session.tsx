@@ -1,7 +1,7 @@
 // Signed-in state: the session store (auth.ts) plus /api/me through react-query.
 import { useQuery, type QueryClient } from '@tanstack/react-query'
 import { useSyncExternalStore } from 'react'
-import { adminApi, api, ApiError, refreshCsrf } from './api'
+import { adminApi, api, ApiError, isMfaSetupRequired, refreshCsrf } from './api'
 import { auth, authVersion, tokenClaims } from './auth'
 import { isBrowser } from './config'
 import type { Flags, Permissions } from './flags'
@@ -9,6 +9,8 @@ import type { Flags, Permissions } from './flags'
 export interface Tenant {
   id: string; name: string; slug: string; plan_code: string; industry: string; gstin?: string; state_code?: string
   address?: string; phone?: string; email?: string; branding?: Record<string, unknown>; settings?: Record<string, any>; status?: string
+  /** The owner asks everyone in the business to use two-factor sign-in. */
+  require_mfa?: boolean
 }
 export interface User { id: string; tenant_id?: string; branch_id?: string | null; name: string; email: string; phone?: string; role: string; permissions?: Permissions; language?: string }
 export interface Feature { no: number; key: string; name: string; nameHi: string; description: string; dependsOn: string[]; platform?: boolean; v1?: boolean }
@@ -67,7 +69,7 @@ export function restoreSession(): Promise<void> {
         try { auth.restored((await api.get<Me>('/me', undefined, { token: 'none' })).user, csrf); return 'yes' } catch (e) {
           const st = e instanceof ApiError ? e.status : -1
           if (st === 403) return 'other' // a super-admin (no business) — or not ours to judge here
-          if (st === 401) return 'no'
+          if (st === 401) { if (isMfaSetupRequired(e)) noteEndReason('mfa'); return 'no' }
           // Signed in, but /me failed for another reason (suspended, offline): let the app shell show it.
           auth.restored({ role: 'member' }, csrf); return 'yes'
         }
@@ -90,11 +92,25 @@ export function restoreSession(): Promise<void> {
   return restoring
 }
 
-/** Signs out of this browser (clears the session and support cookies) or this desktop app. */
-export async function signOut(qc: QueryClient) {
+/** Signs out of this browser (clears the session and support cookies) or this desktop app.
+ *  `ended`: the server already ended the session (a 401), so the desktop app keeps its queued
+ *  offline changes for when the same person signs in again. */
+export async function signOut(qc: QueryClient, opts: { ended?: boolean } = {}) {
   if (auth.mode() === 'cookie') await api.post('/auth/logout', {}, { token: 'none' }).catch(() => undefined)
-  await auth.clear()
+  await auth.clear({ sessionEnded: !!opts.ended })
   qc.clear()
+}
+
+/** Why the last session ended, when the server said so (shown once on the sign-in page). */
+export type EndReason = 'mfa'
+let endReason: EndReason | null = null
+export function noteEndReason(r: EndReason | null) { endReason = r }
+/** Reads and forgets the reason. */
+export function takeEndReason(): EndReason | null { const r = endReason; endReason = null; return r }
+
+/** What the sign-in page should say after a session ended with this API error. */
+export function endedSearch(e?: unknown): { expired?: 1; why?: 'mfa' } {
+  return isMfaSetupRequired(e) ? { why: 'mfa' } : { expired: 1 }
 }
 
 /** Ends every session of this person on every device, then this one. */

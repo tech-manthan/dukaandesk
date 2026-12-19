@@ -71,7 +71,7 @@ function Settings() {
       {active === 'templates' && <TemplatesTab />}
       {active === 'data' && <DataTab />}
       {active === 'account' && <AccountTab />}
-      {active === 'security' && <SecurityPanel mfaEnabled={!!me.mfa_enabled} inSupport={!!me.impersonated_by || !!auth.impersonation()} />}
+      {active === 'security' && <SecurityPanel mfaEnabled={!!me.mfa_enabled} inSupport={!!me.impersonated_by || !!auth.impersonation()} isOwner={me.user.role === 'owner'} requireMfa={!!me.tenant.require_mfa} />}
       {active === 'plan' && <PlanTab />}
     </>
   )
