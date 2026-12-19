@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/dukaandesk/api/internal/adapters"
 	"github.com/dukaandesk/api/internal/auth"
 )
 
@@ -264,6 +265,18 @@ func (s *Server) mountMFA(rt *router) {
 		s.DB.Exec(r.Context(), `update users set recovery_codes=$2 where id=$1`, c.UID(), hashes)
 		return withStatus(200, map[string]any{"recovery_codes": codes}), nil
 	})
+
+	rt.handle("GET", "/auth/csrf", "", "The CSRF token for this browser's cookie session (call after a page reload)", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		if _, err := r.Cookie(sessionCookie); err != nil {
+			return nil, Err(401, "unauthorized", "Please sign in")
+		}
+		if ck, err := r.Cookie(csrfCookie); err == nil && ck.Value != "" {
+			return map[string]any{"csrf_token": ck.Value}, nil
+		}
+		v := adapters.RandToken(16)
+		s.setCookie(w, csrfCookie, v, 0, false)
+		return map[string]any{"csrf_token": v}, nil
+	}, public)
 
 	rt.handle("POST", "/auth/logout", "", "Sign out of this browser (clears the session cookies)", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		s.clearCookies(w, sessionCookie, supportCookie, csrfCookie)

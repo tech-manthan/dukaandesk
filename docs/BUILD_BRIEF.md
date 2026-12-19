@@ -66,7 +66,7 @@ The web app must build to static files for the desktop (`pnpm --filter @dukaande
 - `POST /api/auth/logout` clears the cookies. `POST /api/auth/change-password {current, new}` ends other sessions; cookie callers get new cookies, bearer callers get `token`.
 - Sign-up `POST /api/auth/signup {..., session:"cookie"}` likewise sets cookies instead of returning `token`.
 
-**Cookie requests (web):** `fetch(..., {credentials: 'include'})`. Every non-GET request must send header `X-CSRF-Token: <value of the dd_csrf cookie>` (read it from `document.cookie`; the cookie path is `/api`, so read it from the login answer's `csrf_token` and keep it in memory, falling back to document.cookie only if the API is same-origin). 403 `csrf` means reload. CORS allows credentials for the allow-listed origins.
+**Cookie requests (web):** `fetch(..., {credentials: 'include'})`. Every non-GET request must send header `X-CSRF-Token: <value of the dd_csrf cookie>` (read it from `document.cookie`; the cookie path is `/api`, so so keep the login answer's `csrf_token` in memory, and after a page reload get it again with `GET /api/auth/csrf` → `{csrf_token}`). 403 `csrf` means reload. CORS allows credentials for the allow-listed origins.
 
 **Support (impersonation) in the web:** `POST /api/admin/tenants/{id}/impersonate {reason, session:"cookie"}` sets an httpOnly `dd_support` cookie (1 hour) and returns no token. Business API calls made during support send header `X-DD-Support: 1` (plus the CSRF header on writes). `POST /api/auth/support/exit` clears it. Admin calls never send `X-DD-Support`.
 

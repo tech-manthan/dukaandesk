@@ -16,8 +16,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/dukaandesk/api/internal/adapters"
-	"github.com/dukaandesk/api/internal/auth"
 	"github.com/dukaandesk/api/internal/api"
+	"github.com/dukaandesk/api/internal/auth"
 	"github.com/dukaandesk/api/internal/db"
 )
 
