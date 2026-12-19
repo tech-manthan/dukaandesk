@@ -650,6 +650,24 @@ func (s *Server) mountMoney(rt *router) {
 	})
 
 	// 6. Payments and dues
+	rt.handle("POST", "/contacts/{id}/portal-link", "customer_portal", "Make a new customer page link (the old one stops working); send:true also sends it to the customer", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		var in struct {
+			Send bool `json:"send"`
+		}
+		readJSON(r, &in)
+		c := C(r)
+		contact, err := s.getResource(r.Context(), c, contactsRes, chi.URLParam(r, "id"))
+		if err != nil {
+			return nil, err
+		}
+		if in.Send {
+			link, err := s.sendPortalLink(r.Context(), c, contact)
+			return withStatus(200, map[string]any{"url": link, "sent": err == nil}), nil
+		}
+		tok := s.rotatePortalToken(r.Context(), c.TID(), str(contact["id"]))
+		s.Audit(r.Context(), c, "portal.link_rotated", "contact", str(contact["id"]), nil)
+		return withStatus(200, map[string]any{"url": strings.TrimRight(s.Cfg.PublicBaseURL, "/") + "/portal/" + tok, "sent": false}), nil
+	})
 	rt.handle("GET", "/payments", "payments", "Payments received and pending", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		q := r.URL.Query()
 		c := C(r)
@@ -1058,12 +1076,44 @@ func (s *Server) renderDocument(w http.ResponseWriter, t *Tenant, doc, contact m
 }
 
 // portalURL gives the customer's portal link, making a token the first time.
+// portalURL gives the customer's portal link, making a new one when there is none or
+// the old one has expired. Links last portal_link_days (default 30) from when they're made.
 func (s *Server) portalURL(ctx context.Context, contact map[string]any) string {
-	tok := str(contact["portal_token"])
-	if tok == "" {
-		tok = adapters.RandToken(16)
-		s.DB.Exec(ctx, `update contacts set portal_token=$2 where id=$1 and portal_token is null`, contact["id"], tok)
-		s.DB.QueryRow(ctx, `select portal_token from contacts where id=$1`, contact["id"]).Scan(&tok)
+	var tok string
+	var valid bool
+	s.DB.QueryRow(ctx, `select coalesce(portal_token,''), coalesce(portal_token_expires_at > now(), false) from contacts where id::text=$1`, str(contact["id"])).Scan(&tok, &valid)
+	if tok == "" || !valid {
+		tok = s.rotatePortalToken(ctx, str(contact["tenant_id"]), str(contact["id"]))
 	}
 	return strings.TrimRight(s.Cfg.PublicBaseURL, "/") + "/portal/" + tok
+}
+
+func (s *Server) portalDays(ctx context.Context, tid string) int {
+	var days int
+	s.DB.QueryRow(ctx, `select coalesce((settings->>'portal_link_days')::int, 30) from tenants where id::text=$1`, tid).Scan(&days)
+	if days <= 0 || days > 365 {
+		days = 30
+	}
+	return days
+}
+
+// rotatePortalToken replaces the link; the old one stops working at once.
+func (s *Server) rotatePortalToken(ctx context.Context, tid, contactID string) string {
+	tok := adapters.RandToken(16)
+	s.DB.Exec(ctx, `update contacts set portal_token=$3, portal_token_expires_at=now() + make_interval(days => $4) where id::text=$1 and tenant_id::text=$2`,
+		contactID, tid, tok, s.portalDays(ctx, tid))
+	return tok
+}
+
+// sendPortalLink makes a fresh link and sends it to the customer's own number on file.
+func (s *Server) sendPortalLink(ctx context.Context, c *Ctx, contact map[string]any) (string, error) {
+	tok := s.rotatePortalToken(ctx, c.TID(), str(contact["id"]))
+	link := strings.TrimRight(s.Cfg.PublicBaseURL, "/") + "/portal/" + tok
+	ch := "whatsapp"
+	if !c.Flags["whatsapp"] {
+		ch = "sms"
+	}
+	_, err := s.SendToContact(ctx, c, contact, ch, fmt.Sprintf("Namaste %s, here is your new %s customer page link: %s (it works for %d days).",
+		str(contact["name"]), c.Tenant.Name, link, s.portalDays(ctx, c.TID())), "portal link")
+	return link, err
 }

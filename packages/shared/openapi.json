@@ -128,6 +128,29 @@
         "x-super-admin": true
       }
     },
+    "/api/admin/me": {
+      "get": {
+        "operationId": "getAdminMe",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "The signed-in super-admin",
+        "tags": [
+          "super_admin"
+        ],
+        "x-super-admin": true
+      }
+    },
     "/api/admin/outbox": {
       "get": {
         "operationId": "getAdminOutbox",
@@ -938,6 +961,144 @@
         "x-permission": "settings"
       }
     },
+    "/api/auth/2fa/disable": {
+      "post": {
+        "operationId": "postAuth2faDisable",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "OK"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Turn off two-factor sign-in (needs your password and a current code; not allowed for super-admins)",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/auth/2fa/enable": {
+      "post": {
+        "operationId": "postAuth2faEnable",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "OK"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [],
+        "summary": "Turn on two-factor sign-in with the first code from the app; returns one-time recovery codes",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/auth/2fa/recovery-codes": {
+      "post": {
+        "operationId": "postAuth2faRecoveryCodes",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "OK"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "Replace your recovery codes (needs a current code)",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/auth/2fa/setup": {
+      "post": {
+        "operationId": "postAuth2faSetup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "OK"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [],
+        "summary": "Start two-factor setup: a new authenticator secret and its QR address (signed in, or with the mfa_token a super-admin gets at first sign-in)",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/api/auth/change-password": {
       "post": {
         "operationId": "postAuthChangePassword",
@@ -1011,6 +1172,76 @@
         ]
       }
     },
+    "/api/auth/login/verify": {
+      "post": {
+        "operationId": "postAuthLoginVerify",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "OK"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [],
+        "summary": "Finish signing in with a code from the authenticator app (or a recovery code)",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/auth/logout": {
+      "post": {
+        "operationId": "postAuthLogout",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "OK"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [],
+        "summary": "Sign out of this browser (clears the session cookies)",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/api/auth/logout-all": {
       "post": {
         "operationId": "postAuthLogoutAll",
@@ -1061,7 +1292,8 @@
                 "state_code": "",
                 "gstin": "",
                 "plan": "",
-                "language": ""
+                "language": "",
+                "session": ""
               },
               "schema": {
                 "type": "object"
@@ -1087,6 +1319,41 @@
         },
         "security": [],
         "summary": "Create a business and its owner account (14-day Pro trial)",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/auth/support/exit": {
+      "post": {
+        "operationId": "postAuthSupportExit",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "OK"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [],
+        "summary": "Leave a support session (clears the support cookie)",
         "tags": [
           "auth"
         ]
@@ -3056,6 +3323,54 @@
           "contacts"
         ],
         "x-feature-flag": "contacts"
+      }
+    },
+    "/api/contacts/{id}/portal-link": {
+      "post": {
+        "operationId": "postContactsIdPortalLink",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "OK"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "description": "The business doesn't have this module switched on (code feature_off), or the user's role can't do this"
+          }
+        },
+        "summary": "Make a new customer page link (the old one stops working); send:true also sends it to the customer",
+        "tags": [
+          "customer_portal"
+        ],
+        "x-feature-flag": "customer_portal"
       }
     },
     "/api/contacts/{id}/timeline": {
@@ -6274,6 +6589,51 @@
         ]
       }
     },
+    "/api/public/portal/{token}/new-link": {
+      "post": {
+        "operationId": "postPublicPortalTokenNewLink",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "OK"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [],
+        "summary": "Ask for a fresh portal link; it goes to the phone number the business has, never to one given here",
+        "tags": [
+          "public"
+        ]
+      }
+    },
     "/api/public/portal/{token}/tickets": {
       "post": {
         "operationId": "postPublicPortalTokenTickets",
@@ -6436,7 +6796,7 @@
           }
         },
         "security": [],
-        "summary": "Incoming WhatsApp message (signed with X-Signature: hex HMAC-SHA256 of the body)",
+        "summary": "Incoming WhatsApp message. X-Timestamp: unix seconds; X-Signature: hex HMAC-SHA256 of \"\u003ctimestamp\u003e.\u003cbody\u003e\". Older than 5 minutes or seen before is refused.",
         "tags": [
           "public"
         ]
@@ -8071,6 +8431,10 @@
     {
       "description": "Business card scanner: Snap a visiting card and the contact is created",
       "name": "card_scanner"
+    },
+    {
+      "description": "Customer portal: Customers see quotes, invoices and dues and pay from one link",
+      "name": "customer_portal"
     },
     {
       "description": "Appointments: Booking links and slots for service businesses",

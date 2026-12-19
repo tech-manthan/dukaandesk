@@ -40,6 +40,7 @@ type SignupReq struct {
 	GSTIN     string `json:"gstin"`
 	Plan      string `json:"plan"`
 	Language  string `json:"language"`
+	Session   string `json:"session"` // "cookie" for the web app
 }
 
 func (s *Server) token(u *User, tid, imp string) (string, error) {
@@ -116,7 +117,7 @@ func (s *Server) Signup(ctx context.Context, in SignupReq) (map[string]any, erro
 		return nil, err
 	}
 	var ub []byte
-	err = tx.QueryRow(ctx, `insert into users(tenant_id,name,email,phone,password_hash,role,language) values($1,$2,$3,nullif($4,''),$5,'owner',$6) returning to_jsonb(users.*) - 'password_hash'`,
+	err = tx.QueryRow(ctx, `insert into users(tenant_id,name,email,phone,password_hash,role,language) values($1,$2,$3,nullif($4,''),$5,'owner',$6) returning to_jsonb(users.*) - 'password_hash' - 'failed_logins' - 'locked_until' - 'token_version' - 'totp_secret' - 'recovery_codes' - 'totp_last_step'`,
 		tid, in.Name, in.Email, in.Phone, hash, in.Language).Scan(&ub)
 	if err != nil {
 		return nil, err
@@ -177,11 +178,23 @@ func (s *Server) mountAuth(rt *router) {
 			return nil, err
 		}
 		in.Plan = "" // plan is chosen later in billing, signups always start on trial
-		return s.Signup(r.Context(), in)
+		out, err := s.Signup(r.Context(), in)
+		if err != nil || sessionMode(in.Session) != "cookie" {
+			return out, err
+		}
+		out["csrf_token"] = s.startCookieSession(w, str(out["token"]), false)
+		out["session"] = "cookie"
+		delete(out, "token")
+		return out, nil
 	}, public, body(SignupReq{}))
 
 	rt.handle("POST", "/auth/login", "", "Sign in with email and password", func(w http.ResponseWriter, r *http.Request) (any, error) {
-		var in struct{ Email, Password string }
+		var in struct {
+			Email    string `json:"email"`
+			Password string `json:"password"`
+			Session  string `json:"session"`  // "cookie" for the web app; otherwise a bearer token comes back
+			Remember bool   `json:"remember"` // cookie lasts 30 days instead of the browser session
+		}
 		if err := readJSON(r, &in); err != nil {
 			return nil, err
 		}
@@ -192,7 +205,8 @@ func (s *Server) mountAuth(rt *router) {
 		var hash string
 		var ub []byte
 		var locked bool
-		err := s.DB.QueryRow(r.Context(), `select password_hash, to_jsonb(u) - 'password_hash' - 'failed_logins' - 'locked_until' - 'token_version', coalesce(locked_until > now(), false) from users u where email=$1 and active`, email).Scan(&hash, &ub, &locked)
+		var mfa bool
+		err := s.DB.QueryRow(r.Context(), `select password_hash, `+userJSON+`, coalesce(locked_until > now(), false), totp_enabled from users u where email=$1 and active`, email).Scan(&hash, &ub, &locked, &mfa)
 		if err != nil {
 			auth.CheckPassword(dummyHash, in.Password) // same work as a real check, so timing doesn't reveal which emails exist
 			return nil, Err(401, "bad_login", "Email or password is wrong")
@@ -207,21 +221,19 @@ func (s *Server) mountAuth(rt *router) {
 		s.DB.Exec(r.Context(), `update users set failed_logins=0, locked_until=null where email=$1`, email)
 		u := &User{}
 		json.Unmarshal(ub, u)
-		tid := ""
-		if u.TenantID != nil {
-			tid = *u.TenantID
+		if mfa || u.Role == "superadmin" {
+			// Password was right; the second factor (or setting it up, for super-admins) comes next.
+			mt, err := s.mfaToken(u)
+			if err != nil {
+				return nil, err
+			}
+			key := "mfa_required"
+			if !mfa {
+				key = "mfa_setup_required"
+			}
+			return withStatus(200, map[string]any{key: true, "mfa_token": mt}), nil
 		}
-		tok, err := s.token(u, tid, "")
-		if err != nil {
-			return nil, err
-		}
-		s.DB.Exec(r.Context(), `update users set last_login_at=now() where id=$1`, u.ID)
-		var t *Tenant
-		if tid != "" {
-			t = &Tenant{ID: tid}
-		}
-		s.Audit(r.Context(), &Ctx{User: u, Tenant: t, IP: s.clientIP(r)}, "user.login", "user", u.ID, nil)
-		return withStatus(200, map[string]any{"token": tok, "user": u}), nil
+		return s.finishLogin(r.Context(), w, r, u, sessionMode(in.Session), in.Remember, "password")
 	}, public, body(map[string]string{"email": "", "password": ""}))
 
 	rt.handle("GET", "/me", "", "Current user, business, effective feature flags and module catalog", func(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -230,7 +242,7 @@ func (s *Server) mountAuth(rt *router) {
 		s.DB.QueryRow(r.Context(), `select trial_ends_at from tenants where id=$1`, c.TID()).Scan(&trialEnds)
 		return map[string]any{
 			"user": c.User, "tenant": c.Tenant, "flags": c.Flags, "trial_ends_at": trialEnds,
-			"impersonated_by": c.ImpersonatedBy, "catalog": json.RawMessage(flags.CatalogJSON()),
+			"impersonated_by": c.ImpersonatedBy, "catalog": json.RawMessage(flags.CatalogJSON()), "mfa_enabled": s.mfaEnabled(r.Context(), c.UID()),
 			"permissions": map[string]bool{"settings": c.Can(auth.ActSettings), "staff": c.Can(auth.ActStaff), "delete": c.Can(auth.ActDelete), "view_all": c.Can(auth.ActViewAll), "reports": c.Can(auth.ActReports), "export": c.Can(auth.ActExport)},
 		}, nil
 	})
@@ -261,9 +273,17 @@ func (s *Server) mountAuth(rt *router) {
 		h, _ := auth.HashPassword(in.New)
 		s.DB.Exec(r.Context(), `update users set password_hash=$2, token_version=token_version+1 where id=$1`, c.UID(), h)
 		s.Audit(r.Context(), c, "user.password_changed", "user", c.UID(), nil)
-		// Other devices are signed out; this one gets a fresh token.
-		tok, err := s.token(c.User, c.TID(), "")
-		return withStatus(200, map[string]any{"ok": true, "token": tok}), err
+		// Other devices are signed out; this one gets a fresh session.
+		mode := "token"
+		if r.Header.Get("Authorization") == "" {
+			mode = "cookie"
+		}
+		out, err := s.issueSession(r.Context(), w, c.User, mode, true)
+		if err != nil {
+			return nil, err
+		}
+		out["ok"] = true
+		return withStatus(200, out), nil
 	})
 	rt.handle("POST", "/auth/logout-all", "", "Sign out on every device", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		c := C(r)

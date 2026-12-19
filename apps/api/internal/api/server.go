@@ -44,6 +44,7 @@ type Server struct {
 	Now      func() time.Time
 	Log      *slog.Logger
 	registry []RouteInfo
+	Limiter  RateLimiter // shared rate limits (Redis) or per instance (memory)
 }
 
 func New(db *pgxpool.Pool, cfg Config, ad *adapters.Set) *Server {
@@ -61,7 +62,8 @@ func New(db *pgxpool.Pool, cfg Config, ad *adapters.Set) *Server {
 	if cfg.DataRegion == "" {
 		cfg.DataRegion = "ap-south-1 (Mumbai, India)"
 	}
-	return &Server{DB: db, Cfg: cfg, Ad: ad, Now: time.Now, Log: slog.Default()}
+	mem, _ := NewRateLimiter("")
+	return &Server{DB: db, Cfg: cfg, Ad: ad, Now: time.Now, Log: slog.Default(), Limiter: mem}
 }
 
 // ---- request context ----
@@ -317,7 +319,8 @@ func (s *Server) cors(next http.Handler) http.Handler {
 		if origin != "" && allowed {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key, X-CSRF-Token, X-DD-Support")
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		}
 		if r.Method == http.MethodOptions {
@@ -373,11 +376,18 @@ func (s *Server) clientIP(r *http.Request) string {
 
 func (s *Server) loadCtx(ctx context.Context, claims *auth.Claims) (*Ctx, error) {
 	c := &Ctx{ImpersonatedBy: claims.ImpersonatedBy}
+	if claims.Purpose != "" {
+		return nil, Err(401, "unauthorized", "Please sign in")
+	}
 	var ub []byte
 	var ver int
-	err := s.DB.QueryRow(ctx, `select to_jsonb(u) - 'password_hash' - 'failed_logins' - 'locked_until' - 'token_version', token_version from users u where id=$1 and active`, claims.UserID).Scan(&ub, &ver)
+	var mfa bool
+	err := s.DB.QueryRow(ctx, `select to_jsonb(u) - 'password_hash' - 'failed_logins' - 'locked_until' - 'token_version' - 'totp_secret' - 'recovery_codes' - 'totp_last_step', token_version, totp_enabled from users u where id=$1 and active`, claims.UserID).Scan(&ub, &ver, &mfa)
 	if err != nil || ver != claims.Ver {
 		return nil, Err(401, "unauthorized", "Please sign in again")
+	}
+	if claims.Role == "superadmin" && !mfa {
+		return nil, Err(401, "mfa_setup_required", "Set up two-factor sign-in first")
 	}
 	if claims.ImpersonatedBy != "" {
 		var ok bool
@@ -458,7 +468,12 @@ func (s *Server) globalFlags(ctx context.Context) (map[string]flags.Global, erro
 
 func (s *Server) requireUser(feature, action string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		claims, err := auth.Parse(s.Cfg.JWTSecret, bearer(r))
+		tok, herr := s.credential(r)
+		if herr != nil {
+			writeJSON(w, herr.Status, herr)
+			return
+		}
+		claims, err := auth.Parse(s.Cfg.JWTSecret, tok)
 		if err != nil {
 			writeJSON(w, 401, Err(401, "unauthorized", "Please sign in"))
 			return
@@ -488,7 +503,12 @@ func (s *Server) requireUser(feature, action string, next http.Handler) http.Han
 
 func (s *Server) requireSuperAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		claims, err := auth.Parse(s.Cfg.JWTSecret, bearer(r))
+		tok, herr := s.credential(r)
+		if herr != nil {
+			writeJSON(w, herr.Status, herr)
+			return
+		}
+		claims, err := auth.Parse(s.Cfg.JWTSecret, tok)
 		if err != nil || claims.Role != "superadmin" || claims.ImpersonatedBy != "" {
 			writeJSON(w, 403, Forbidden("Super-admin only"))
 			return
@@ -579,4 +599,5 @@ func (s *Server) mountAll(rt *router) {
 	s.mountPlatform(rt)
 	s.mountPublic(rt)
 	s.mountAdmin(rt)
+	s.mountMFA(rt)
 }

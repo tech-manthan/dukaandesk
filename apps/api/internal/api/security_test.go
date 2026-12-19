@@ -291,7 +291,7 @@ func TestSEC13_PublicPagesStayInTheirLane(t *testing.T) {
 	pool.QueryRow(t.Context(), `select coalesce(portal_token,'') from contacts where id=$1`, id(ct)).Scan(&tok)
 	if tok == "" {
 		tok = strings.Repeat("b", 32)
-		pool.Exec(t.Context(), `update contacts set portal_token=$2 where id=$1`, id(ct), tok)
+		pool.Exec(t.Context(), `update contacts set portal_token=$2, portal_token_expires_at=now()+interval '1 day' where id=$1`, id(ct), tok)
 	}
 	if r := pub.do("GET", "/public/portal/"+tok+"/documents/"+id(inv), nil); r.Code != 404 {
 		t.Fatalf("portal opened another customer's invoice: %d", r.Code)
@@ -349,8 +349,8 @@ func TestSEC15_SupportSessionEndsWithAdmin(t *testing.T) {
 	email := fmt.Sprintf("sa%d@test.local", uniq())
 	h2, _ := auth.HashPassword("admin-pass-1")
 	pool.Exec(t.Context(), `insert into users(tenant_id,name,email,password_hash,role) values(null,'SA2',$1,$2,'superadmin')`, email, h2)
-	sa := &client{t: t}
-	sa.token = sa.ok("POST", "/auth/login", map[string]any{"email": email, "password": "admin-pass-1"})["token"].(string)
+	var sec string
+	sa := &client{t: t, token: loginWithMFA(t, email, "admin-pass-1", &sec)}
 	imp := sa.ok("POST", "/admin/tenants/"+tid+"/impersonate", map[string]any{"reason": "testing support"})
 	ic := &client{t: t, token: imp["token"].(string)}
 	ic.ok("GET", "/me", nil)

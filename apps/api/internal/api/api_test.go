@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/dukaandesk/api/internal/adapters"
+	"github.com/dukaandesk/api/internal/auth"
 	"github.com/dukaandesk/api/internal/api"
 	"github.com/dukaandesk/api/internal/db"
 )
@@ -168,12 +169,39 @@ func (c *client) staff(role string) *client {
 	return nc
 }
 
+var (
+	adminOnce  sync.Once
+	adminToken string
+)
+
+// loginWithMFA signs in a super-admin (or any user with two-factor on), setting up
+// two-factor on first sign-in. secret is filled in when setup happens.
+func loginWithMFA(t *testing.T, email, password string, secret *string) string {
+	c := &client{t: t}
+	out := c.ok("POST", "/auth/login", map[string]any{"email": email, "password": password})
+	mt, _ := out["mfa_token"].(string)
+	if out["mfa_setup_required"] == true {
+		st := c.ok("POST", "/auth/2fa/setup", map[string]any{"mfa_token": mt})
+		*secret = st["secret"].(string)
+		en := c.ok("POST", "/auth/2fa/enable", map[string]any{"mfa_token": mt, "code": auth.TOTPCode(*secret, time.Now())})
+		return en["token"].(string)
+	}
+	if out["mfa_required"] == true {
+		// wait for a fresh 30-second step so the code hasn't been used yet
+		time.Sleep(time.Until(time.Unix((time.Now().Unix()/30+1)*30, 0)) + 50*time.Millisecond)
+		v := c.ok("POST", "/auth/login/verify", map[string]any{"mfa_token": mt, "code": auth.TOTPCode(*secret, time.Now())})
+		return v["token"].(string)
+	}
+	return out["token"].(string)
+}
+
 func admin(t *testing.T) *client {
 	setup(t)
-	c := &client{t: t}
-	out := c.ok("POST", "/auth/login", map[string]any{"email": "admin@test.local", "password": "admin12345"})
-	c.token = out["token"].(string)
-	return c
+	adminOnce.Do(func() {
+		var secret string
+		adminToken = loginWithMFA(t, "admin@test.local", "admin12345", &secret)
+	})
+	return &client{t: t, token: adminToken}
 }
 
 func TestSignupMeAndFlags(t *testing.T) {

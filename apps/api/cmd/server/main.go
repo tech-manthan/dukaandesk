@@ -96,6 +96,15 @@ func main() {
 	}
 	defer pool.Close()
 	s := api.New(pool, cfg, ad)
+	if u := os.Getenv("REDIS_URL"); u != "" {
+		rl, err := api.NewRateLimiter(u)
+		if err != nil {
+			slog.Error("REDIS_URL", "err", err)
+			os.Exit(1)
+		}
+		s.Limiter = rl
+		slog.Info("rate limits shared through Redis")
+	}
 
 	migrate := func() {
 		applied, err := db.Migrate(ctx, pool)

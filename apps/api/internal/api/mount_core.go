@@ -291,7 +291,7 @@ func (s *Server) mountCore(rt *router) {
 
 	// 8. Staff and roles
 	rt.handle("GET", "/staff", "", "Team members (everyone can see names; staff module adds roles and targets)", func(w http.ResponseWriter, r *http.Request) (any, error) {
-		return s.qlist(r.Context(), `select id, name, email, phone, role, branch_id, target_paise, permissions, language, active, last_login_at from users where tenant_id=$1 order by created_at`, C(r).TID())
+		return s.qlist(r.Context(), `select id, name, email, phone, role, branch_id, target_paise, permissions, language, active, last_login_at, totp_enabled as mfa_enabled from users where tenant_id=$1 order by created_at`, C(r).TID())
 	})
 	rt.handle("POST", "/staff", "staff", "Add a team member", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		var in struct {
@@ -333,7 +333,7 @@ func (s *Server) mountCore(rt *router) {
 		if in.Permissions == nil {
 			perms = []byte("{}")
 		}
-		out, err := s.qjson(r.Context(), `insert into users(tenant_id,name,email,phone,password_hash,role,branch_id,target_paise,permissions) values($1,$2,lower($3),nullif($4,''),$5,$6,$7,$8,$9::text::jsonb) returning to_jsonb(users.*) - 'password_hash'`,
+		out, err := s.qjson(r.Context(), `insert into users(tenant_id,name,email,phone,password_hash,role,branch_id,target_paise,permissions) values($1,$2,lower($3),nullif($4,''),$5,$6,$7,$8,$9::text::jsonb) returning to_jsonb(users.*) - 'password_hash' - 'failed_logins' - 'locked_until' - 'token_version' - 'totp_secret' - 'recovery_codes' - 'totp_last_step'`,
 			c.TID(), in.Name, in.Email, in.Phone, h, in.Role, in.BranchID, in.TargetPaise, string(perms))
 		if err == nil {
 			s.Audit(r.Context(), c, "staff.added", "user", in.Email, map[string]any{"role": in.Role})
@@ -389,7 +389,7 @@ func (s *Server) mountCore(rt *router) {
 		}
 		out, err := s.qjson(r.Context(), `update users set name=coalesce($3,name), role=coalesce($4,role), branch_id=coalesce($5::text::uuid,branch_id),
 			target_paise=coalesce($6,target_paise), active=coalesce($7,active), permissions=coalesce($8::text::jsonb, permissions)
-			where id=$1 and tenant_id=$2 returning to_jsonb(users.*) - 'password_hash'`, id, c.TID(), in.Name, in.Role, in.BranchID, in.TargetPaise, in.Active, perms)
+			where id=$1 and tenant_id=$2 returning to_jsonb(users.*) - 'password_hash' - 'failed_logins' - 'locked_until' - 'token_version' - 'totp_secret' - 'recovery_codes' - 'totp_last_step'`, id, c.TID(), in.Name, in.Role, in.BranchID, in.TargetPaise, in.Active, perms)
 		if err == nil {
 			s.Audit(r.Context(), c, "staff.updated", "user", id, nil)
 		}

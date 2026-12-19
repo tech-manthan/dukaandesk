@@ -10,6 +10,7 @@ import (
 	"html/template"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -56,15 +57,12 @@ func (l *limiter) allow(key string, now time.Time) bool {
 	return true
 }
 
-var publicLimit = newLimiter(20, time.Minute)
-var authLimit = newLimiter(10, time.Minute)
-
 func (s *Server) limited(r *http.Request, bucket string) error {
-	l := publicLimit
+	n := 20
 	if strings.HasPrefix(bucket, "auth") {
-		l = authLimit
+		n = 10
 	}
-	if !l.allow(bucket+":"+s.clientIP(r), s.Now()) {
+	if !s.Limiter.Allow(r.Context(), bucket+":"+s.clientIP(r), n, time.Minute) {
 		return Err(429, "too_many", "Too many tries. Please wait a minute.")
 	}
 	return nil
@@ -88,10 +86,13 @@ func (s *Server) portalCtx(ctx context.Context, token string) (*Ctx, map[string]
 	if len(token) < 16 {
 		return nil, nil, NotFound()
 	}
-	contact, err := s.qmap(ctx, `select to_jsonb(c) from contacts c where portal_token=$1 and deleted_at is null`, token)
+	contact, err := s.qmap(ctx, `select to_jsonb(c) || jsonb_build_object('_link_valid', coalesce(c.portal_token_expires_at > now(), false)) from contacts c where portal_token=$1 and deleted_at is null`, token)
 	if err != nil {
 		return nil, nil, NotFound()
 	}
+	valid := contact["_link_valid"] == true
+	delete(contact, "_link_valid")
+	delete(contact, "portal_token")
 	c, err := s.systemCtx(ctx, str(contact["tenant_id"]))
 	if err != nil {
 		return nil, nil, NotFound()
@@ -101,6 +102,9 @@ func (s *Server) portalCtx(ctx context.Context, token string) (*Ctx, map[string]
 	}
 	if !c.Flags["customer_portal"] {
 		return nil, nil, Err(403, "feature_off", "This business has not switched on the customer portal")
+	}
+	if !valid {
+		return nil, nil, Err(410, "link_expired", "This link has expired. Ask for a new one and we'll send it to your phone.")
 	}
 	return c, contact, nil
 }
@@ -127,6 +131,31 @@ func (s *Server) mountPublic(rt *router) {
 	}, public)
 
 	// 19. Customer portal
+	rt.handle("POST", "/public/portal/{token}/new-link", "", "Ask for a fresh portal link; it goes to the phone number the business has, never to one given here", func(w http.ResponseWriter, r *http.Request) (any, error) {
+		if err := s.limited(r, "portal-link"); err != nil {
+			return nil, err
+		}
+		tok := chi.URLParam(r, "token")
+		ok := map[string]any{"ok": true, "message": "If this link was yours, a new one is on its way to your phone."}
+		if len(tok) < 16 {
+			return withStatus(200, ok), nil
+		}
+		contact, err := s.qmap(r.Context(), `select to_jsonb(c) from contacts c where portal_token=$1 and deleted_at is null and (portal_token_expires_at is null or portal_token_expires_at > now() - interval '180 days')`, tok)
+		if err != nil {
+			return withStatus(200, ok), nil
+		}
+		c, err := s.systemCtx(r.Context(), str(contact["tenant_id"]))
+		if err != nil || c.Tenant.Status == "suspended" || !c.Flags["customer_portal"] {
+			return withStatus(200, ok), nil
+		}
+		// at most one new link a day per customer, so this can't be used to spam them
+		var recent bool
+		s.DB.QueryRow(r.Context(), `select exists(select 1 from outbox where contact_id::text=$1 and template='portal link' and created_at > now() - interval '1 day')`, str(contact["id"])).Scan(&recent)
+		if !recent {
+			s.sendPortalLink(r.Context(), c, contact)
+		}
+		return withStatus(200, ok), nil
+	}, public)
 	rt.handle("GET", "/public/portal/{token}", "", "Customer portal: invoices, quotes, payments, tickets, bookings and points", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		c, contact, err := s.portalCtx(r.Context(), chi.URLParam(r, "token"))
 		if err != nil {
@@ -388,10 +417,12 @@ func (s *Server) mountPublic(rt *router) {
 		s.DB.Exec(r.Context(), `update integrations set last_sync_at=now() where tenant_id=$1 and provider=$2`, tid, chi.URLParam(r, "provider"))
 		return withStatus(200, map[string]any{"received": len(list), "created": n}), nil
 	}, public)
-	rt.handle("POST", "/public/webhooks/whatsapp", "", "Incoming WhatsApp message (signed with X-Signature: hex HMAC-SHA256 of the body)", func(w http.ResponseWriter, r *http.Request) (any, error) {
+	rt.handle("POST", "/public/webhooks/whatsapp", "", "Incoming WhatsApp message. X-Timestamp: unix seconds; X-Signature: hex HMAC-SHA256 of \"<timestamp>.<body>\". Older than 5 minutes or seen before is refused.", func(w http.ResponseWriter, r *http.Request) (any, error) {
 		raw, _ := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-		if !verifySig(s.Cfg.WebhookSecret, raw, r.Header.Get("X-Signature")) {
-			return nil, Err(401, "bad_signature", "Signature doesn't match")
+		ts := r.Header.Get("X-Timestamp")
+		sig := r.Header.Get("X-Signature")
+		if err := s.checkWebhook("whatsapp", s.Cfg.WebhookSecret, ts, raw, sig); err != nil {
+			return nil, err
 		}
 		var in struct {
 			TenantSlug string `json:"tenant_slug"`
@@ -512,4 +543,27 @@ func (s *Server) inboundWhatsApp(ctx context.Context, c *Ctx, from, name, body s
 	s.rescoreContact(ctx, c, str(contact["id"]))
 	s.Notify(ctx, c.TID(), contact["owner_id"], "WhatsApp from "+str(contact["name"]), body, "/inbox/"+str(contact["id"]))
 	return map[string]any{"message": msg, "contact_id": contact["id"], "new_contact": created}, nil
+}
+
+// checkWebhook verifies a signed, timestamped webhook and refuses replays: the
+// timestamp must be within 5 minutes and each signature is accepted only once.
+func (s *Server) checkWebhook(provider string, secret []byte, ts string, body []byte, sig string) error {
+	n, err := strconv.ParseInt(ts, 10, 64)
+	if err != nil {
+		return Err(401, "bad_signature", "X-Timestamp missing")
+	}
+	if d := s.Now().Unix() - n; d > 300 || d < -300 {
+		return Err(401, "stale", "Webhook is too old or from the future")
+	}
+	if !verifySig(secret, append([]byte(ts+"."), body...), sig) {
+		return Err(401, "bad_signature", "Signature doesn't match")
+	}
+	tag, err := s.DB.Exec(context.Background(), `insert into webhook_replays(id) values($1) on conflict do nothing`, provider+":"+sig)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return Err(409, "replayed", "This webhook was already received")
+	}
+	return nil
 }

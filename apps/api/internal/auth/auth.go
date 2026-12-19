@@ -17,6 +17,9 @@ type Claims struct {
 	ImpersonatedBy string `json:"imp,omitempty"`
 	// Ver must match users.token_version; changing the password or signing out everywhere bumps it.
 	Ver int `json:"ver"`
+	// Purpose is empty for a session. "mfa" marks a short-lived token that only lets the
+	// holder finish two-factor sign-in (or set it up); it is never a session.
+	Purpose string `json:"pur,omitempty"`
 	jwt.RegisteredClaims
 }
 

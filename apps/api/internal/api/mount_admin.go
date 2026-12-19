@@ -138,7 +138,7 @@ func (s *Server) mountAdmin(rt *router) {
 			detail = append(detail, map[string]any{"key": f.Key, "no": f.No, "name": f.Name, "on": fl[f.Key], "source": src, "depends_on": f.DependsOn,
 				"global_enabled": !gok || g.Enabled, "rollout_percent": map[bool]int{true: g.RolloutPercent, false: 100}[gok], "in_rollout": !gok || flags.RolloutBucket(id, f.Key) < g.RolloutPercent})
 		}
-		users, _ := s.qlist(ctx, `select id, name, email, phone, role, active, created_at from users where tenant_id=$1 order by created_at`, id)
+		users, _ := s.qlist(ctx, `select id, name, email, phone, role, active, created_at, totp_enabled as mfa_enabled from users where tenant_id=$1 order by created_at`, id)
 		subs, _ := s.qlist(ctx, `select * from subscriptions where tenant_id=$1 order by period_start desc limit 24`, id)
 		return map[string]any{"tenant": t, "flags": detail, "users": users, "subscriptions": subs}, nil
 	}, superadmin)
@@ -200,7 +200,8 @@ func (s *Server) mountAdmin(rt *router) {
 		c := C(r)
 		id := chi.URLParam(r, "id")
 		var in struct {
-			Reason string `json:"reason"`
+			Reason  string `json:"reason"`
+			Session string `json:"session"` // "cookie": the web app gets an httpOnly support cookie instead of a token
 		}
 		readJSON(r, &in)
 		if strings.TrimSpace(in.Reason) == "" {
@@ -217,6 +218,10 @@ func (s *Server) mountAdmin(rt *router) {
 			return nil, err
 		}
 		s.adminAudit(r.Context(), c, id, "admin.impersonate", map[string]any{"reason": in.Reason, "as_user": u.ID})
+		if sessionMode(in.Session) == "cookie" {
+			s.setCookie(w, supportCookie, tok, 3600, true)
+			return map[string]any{"session": "cookie", "expires_in": 3600}, nil
+		}
 		return map[string]any{"token": tok, "expires_in": 3600}, nil
 	}, superadmin)
 	rt.handle("GET", "/admin/flags", "", "Platform switches for each module: on/off and rollout percent", func(w http.ResponseWriter, r *http.Request) (any, error) {
